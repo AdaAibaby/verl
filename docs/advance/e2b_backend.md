@@ -322,29 +322,8 @@ sandbox/timeout
 
 当前 ToolAgentLoop 会丢弃工具返回值的第三项，因此这些指标尚未自动汇总到训练 step metrics。现阶段以日志统计 create/execute/close 成功率和耗时；后续需将第三项接入 `agent_data.metrics`。
 
-## 14. 已完成验证
 
-当前验证分三层：
-
-1. preflight：验证 SDK、网络、模板、create/execute/close。
-2. Tool Adapter：通过 verl Tool Registry 加载 `E2BPythonTool`，执行 Python 并返回标准 ToolResponse。
-3. 模型驱动链路：验证模型生成 tool call，ToolAgentLoop 调用 E2B，并将 tool response 返回模型。
-
-已完成的模型驱动样本结果：
-
-```text
-样本数：8
-产生工具调用：8/8
-收到工具响应：8/8
-实际工具执行：9
-成功退出：7
-非零退出：2
-最终回答正确：7/8
-```
-
-该结果证明 P0 链路可用，不代表高并发、24 小时稳定性或训练收益已经完成验证。
-
-## 15. 当前限制与后续工作
+## 14. 当前限制与后续工作
 
 | 能力 | 状态 |
 |---|---|

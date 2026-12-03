@@ -35,6 +35,8 @@ bash examples/gspo_trainer/run_qwen3_8b_fsdp.sh \
   actor_rollout_ref.rollout.agent.default_agent_loop=tool_agent
 ```
 
+
+
 ## 1. 总体架构
 
 ```mermaid
@@ -58,12 +60,32 @@ flowchart LR
     Trainer --> Files["rollouts / validation / checkpoints / console"]
 ```
 
+
+
 这里存在两个不同的并发系统：
 
 1. Ray 的 `AgentLoopWorker` 并发，由 `actor_rollout_ref.rollout.agent.num_workers` 控制。
 2. 每个 worker 内允许同时存活的 E2B sandbox 数，由 `tool_config.yaml` 的 `max_concurrency` 控制。
 
 若 `num_workers=10` 且 `max_concurrency=1`，全局理论上最多约有 10 个同时存活的 sandbox。E2B P0 实现不是常驻 sandbox：每个工具调用都会执行一次 create → execute → release。
+
+#### 核心流程：
+
+Shell/Hydra
+→ main_ppo
+→ Ray TaskRunnerV1
+→ V1 Trainer + vLLM
+→ ToolAgentLoop
+→ 模型生成 tool_call
+→ Hermes解析
+→ 创建E2B sandbox
+→ 执行Python
+→ 返回 tool_response
+→ 关闭sandbox
+→ 模型生成最终答案
+→ GSM8K reward
+→ GSPO/FSDP反向更新
+→ 输出rollout和训练指标
 
 ## 2. Shell 参数如何进入训练配置
 
@@ -102,19 +124,23 @@ actor_rollout_ref.rollout.n=2
 
 ### 关键参数
 
-| 参数 | 作用 |
-|---|---|
-| `data.return_raw_chat=True` | 数据集返回原始 messages，供 AgentLoop 逐轮追加 assistant/tool 消息。 |
-| `rollout.mode=async` | 通过异步 vLLM server/client 生成，而不是在 trainer 内同步调用模型。 |
-| `rollout.n=2` | 每条训练 prompt 生成两条独立轨迹。若 train batch 为 8，则每步产生 16 条训练轨迹。 |
-| `multi_turn.enable=True` | 启用多轮 Agent 轨迹。 |
-| `multi_turn.format=hermes` | 使用 `<tool_call>...</tool_call>` 格式解析模型输出。 |
-| `tool_config_path` | 加载 `E2BPythonTool` 类、E2B 后端参数和暴露给模型的 `python` schema。 |
-| `max_parallel_calls=1` | 一轮 assistant 即使生成多个工具调用，也只并行执行第一个。 |
-| `max_assistant_turns=2` | 最多两次模型生成：通常是“生成工具调用”一次、“读取工具结果后生成最终答案”一次。 |
-| `max_tool_response_length=2048` | 工具返回注入模型上下文前最多保留 2048 个字符。 |
-| `default_agent_loop=tool_agent` | 数据没有单独指定 `agent_name` 时，统一选择 `ToolAgentLoop`。 |
-| `val_kwargs.*` | 只控制验证采样；此处验证为 `n=1`、greedy。 |
+
+| 参数                              | 作用                                                     |
+| ------------------------------- | ------------------------------------------------------ |
+| `data.return_raw_chat=True`     | 数据集返回原始 messages，供 AgentLoop 逐轮追加 assistant/tool 消息。   |
+| `rollout.mode=async`            | 通过异步 vLLM server/client 生成，而不是在 trainer 内同步调用模型。       |
+| `rollout.n=2`                   | 每条训练 prompt 生成两条独立轨迹。若 train batch 为 8，则每步产生 16 条训练轨迹。 |
+| `multi_turn.enable=True`        | 启用多轮 Agent 轨迹。                                         |
+| `multi_turn.format=hermes`      | 使用 `<tool_call>...</tool_call>` 格式解析模型输出。              |
+| `tool_config_path`              | 加载 `E2BPythonTool` 类、E2B 后端参数和暴露给模型的 `python` schema。  |
+| `max_parallel_calls=1`          | 一轮 assistant 即使生成多个工具调用，也只并行执行第一个。                     |
+| `max_assistant_turns=2`         | 最多两次模型生成：通常是“生成工具调用”一次、“读取工具结果后生成最终答案”一次。              |
+| `max_tool_response_length=2048` | 工具返回注入模型上下文前最多保留 2048 个字符。                             |
+| `default_agent_loop=tool_agent` | 数据没有单独指定 `agent_name` 时，统一选择 `ToolAgentLoop`。          |
+| `val_kwargs.*`                  | 只控制验证采样；此处验证为 `n=1`、greedy。                            |
+
+
+
 
 ## 3. 进程和服务如何启动
 
@@ -177,6 +203,10 @@ stateDiagram-v2
     TERMINATED --> [*]
 ```
 
+
+
+
+
 ### 第一次生成
 
 `PENDING` 调用 chat template，把原始 messages 和 `python` 工具 schema 编成 token。随后 `GENERATING` 调用：
@@ -196,6 +226,8 @@ await server_manager.generate(
 {"name":"python","arguments":{"code":"print((45 + 15) // 5)"}}
 </tool_call>
 ```
+
+
 
 ### Hermes 解析
 
@@ -234,6 +266,8 @@ sequenceDiagram
     T->>B: close(handle)
     B->>S: sandbox.kill()
 ```
+
+
 
 具体行为如下：
 
@@ -305,6 +339,8 @@ reward 从最终模型输出中提取 `####` 后的答案，与 Parquet 中的 `
 
 ## 10. 输出到哪里
 
+
+
 ### Console / `train.log`
 
 `trainer.logger='["console"]'` 会打印每步聚合指标，例如：
@@ -372,21 +408,25 @@ python3 scripts/summarize_e2b_lifecycle.py --run-root "${RUN_ROOT}"
 
 ## 11. 如何判断各阶段是否成功
 
-| 现象 | 能证明什么 |
-|---|---|
-| 模型文本说“我要调用 Python” | 什么也不能证明。 |
-| 出现合法 `<tool_call>` | 模型提出了工具调用，但不保证 sandbox 已创建。 |
-| 出现 `<tool_response>` | Agent 已完成一次工具调用并得到返回。 |
-| `<tool_response>` 中 `[exit_code] 0` | sandbox 创建和命令执行成功。 |
-| `[exit_code]` 非 0 | sandbox 已运行，但模型生成的代码失败。 |
-| `sandbox closed ... success=1` | 远端 sandbox 已主动关闭成功。 |
-| `actor/grad_norm > 0` | actor 完成了有效反向传播。 |
-| `training/global_step` 达到目标 | 训练循环完成目标步数。 |
-| rollout 中 `score=1.0` | 最终答案被 reward 解析并判定正确。 |
+
+| 现象                                  | 能证明什么                       |
+| ----------------------------------- | --------------------------- |
+| 模型文本说“我要调用 Python”                  | 什么也不能证明。                    |
+| 出现合法 `<tool_call>`                  | 模型提出了工具调用，但不保证 sandbox 已创建。 |
+| 出现 `<tool_response>`                | Agent 已完成一次工具调用并得到返回。       |
+| `<tool_response>` 中 `[exit_code] 0` | sandbox 创建和命令执行成功。          |
+| `[exit_code]` 非 0                   | sandbox 已运行，但模型生成的代码失败。     |
+| `sandbox closed ... success=1`      | 远端 sandbox 已主动关闭成功。         |
+| `actor/grad_norm > 0`               | actor 完成了有效反向传播。            |
+| `training/global_step` 达到目标         | 训练循环完成目标步数。                 |
+| rollout 中 `score=1.0`               | 最终答案被 reward 解析并判定正确。       |
+
 
 端到端成功至少应同时满足：训练退出码为 0、完成目标 step、存在非零梯度、rollout 中存在工具调用和工具返回、至少有一次执行退出码为 0。
 
 ## 12. 常见问题
+
+
 
 ### 有多轮指标，但 E2B 统计为 0
 
@@ -403,6 +443,8 @@ python3 scripts/summarize_e2b_lifecycle.py --run-root "${RUN_ROOT}"
 - 是否已经达到 `max_assistant_turns`；
 - `python` 是否包含在该样本的 `tool_selection` 中。
 
+
+
 ### E2B preflight 成功但训练调用失败
 
 preflight 只验证执行它的节点。每个可能承载 AgentLoop worker 的 Ray 节点都必须具有相同的 E2B SDK、环境变量和代码版本。
@@ -410,4 +452,3 @@ preflight 只验证执行它的节点。每个可能承载 AgentLoop worker 的 
 ### 正确答案仍然 score=0
 
 检查最终答案是否包含 `####`，并确认实际运行节点已经同步支持 boxed 格式的 GSM8K reward 解析器。只更新 head 节点而未更新 reward worker 所在节点不会生效。
-
