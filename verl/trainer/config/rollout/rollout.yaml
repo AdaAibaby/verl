@@ -268,6 +268,26 @@ agent:
     # Class name of the custom async server class (e.g. AsyncvLLMServer)
     name: null
 
+# [Experimental] Per-AgentLoopWorker scheduling of trajectories, LLM generation and tool calls.
+interaction_scheduler:
+
+  # Required when using verl.utils.omega_conf_to_dataclass to instantiate dataclass configs
+  _target_: verl.workers.config.InteractionSchedulerConfig
+
+  # disabled: no limits, existing behavior.
+  # static_lane: a trajectory holds a generation slot from start to end, including tool waits.
+  # bubble_fill: a generation slot is held only during each generate() call.
+  policy: disabled
+
+  # Max trajectories that are running, waiting for a generation slot or waiting on tools, per worker
+  max_resident_trajectories: 32
+
+  # Max generation slots per worker
+  max_generation_concurrency: 8
+
+  # Max concurrent tool calls per worker
+  max_tool_concurrency: 1
+
 # Checkpoint Engine config for update weights from trainer to rollout
 checkpoint_engine:
 

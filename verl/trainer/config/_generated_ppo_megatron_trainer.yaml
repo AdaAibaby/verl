@@ -376,6 +376,12 @@ actor_rollout_ref:
         _target_: verl.workers.config.CustomAsyncServerConfig
         path: null
         name: null
+    interaction_scheduler:
+      _target_: verl.workers.config.InteractionSchedulerConfig
+      policy: disabled
+      max_resident_trajectories: 32
+      max_generation_concurrency: 8
+      max_tool_concurrency: 1
     checkpoint_engine:
       _target_: verl.workers.config.CheckpointEngineConfig
       backend: naive

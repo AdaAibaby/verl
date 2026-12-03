@@ -232,16 +232,17 @@ class ToolAgentLoop(AgentLoopBase):
             stop_token_ids = list(set((sampling_params.get("stop_token_ids") or []) + self.tool_parser.stop_token_ids))
             sampling_params = {**sampling_params, "stop_token_ids": stop_token_ids}
 
-        with simple_timer("generate_sequences", agent_data.metrics):
-            output: TokenOutput = await self.server_manager.generate(
-                request_id=agent_data.request_id,
-                prompt_ids=agent_data.prompt_ids,
-                sampling_params=sampling_params,
-                image_data=agent_data.image_data,
-                video_data=agent_data.video_data,
-                audio_data=agent_data.audio_data,
-                mm_processor_kwargs=agent_data.mm_processor_kwargs,
-            )
+        async with self.interaction_scheduler.generation_scope():
+            with simple_timer("generate_sequences", agent_data.metrics):
+                output: TokenOutput = await self.server_manager.generate(
+                    request_id=agent_data.request_id,
+                    prompt_ids=agent_data.prompt_ids,
+                    sampling_params=sampling_params,
+                    image_data=agent_data.image_data,
+                    video_data=agent_data.video_data,
+                    audio_data=agent_data.audio_data,
+                    mm_processor_kwargs=agent_data.mm_processor_kwargs,
+                )
         # first time to set num_preempted
         if agent_data.metrics.get("num_preempted") is None:
             agent_data.metrics["num_preempted"] = output.num_preempted if output.num_preempted is not None else -1
@@ -503,34 +504,36 @@ class ToolAgentLoop(AgentLoopBase):
             logger.warning(msg)
             return ToolResponse(text=msg), 0.0, {}
 
-        # Execute tool
+        # Execute tool. The scope covers create -> execute -> release, since a sandbox tool spends real time in
+        # create/release too.
         tool, instance_id = None, None
-        try:
-            tool = active_tools[tool_name]
+        async with self.interaction_scheduler.tool_scope():
+            try:
+                tool = active_tools[tool_name]
 
-            if isinstance(tool, FunctionTool):
-                # Function-based tools have no lifecycle; call directly.
-                # Note: tools_kwargs (create_kwargs / release_kwargs) is intentionally
-                # ignored here. Function tools are stateless and per-trajectory state
-                # injection is not supported by design; use a BaseTool subclass instead.
-                raw = await tool.call(tool_args)
-                tool_execution_response, tool_reward, res = normalize_function_tool_return(raw)
-            else:
-                # BaseTool subclass
-                kwargs = tools_kwargs.get(tool_name, {})
-                instance_id, _ = await tool.create(create_kwargs=kwargs.get("create_kwargs", {}))
-                tool_execution_response, tool_reward, res = await tool.execute(
-                    instance_id, tool_args, agent_data=agent_data
-                )
-        except FatalToolError:
-            raise
-        except Exception as e:
-            logger.warning(f"Error executing tool '{tool_name}': {e}")
-            return ToolResponse(text=f"Error executing tool '{tool_name}': {e}"), 0.0, {}
-        finally:
-            # Only BaseTool instances need release (function tools never set instance_id).
-            if tool and instance_id and not isinstance(tool, FunctionTool):
-                await tool.release(instance_id)
+                if isinstance(tool, FunctionTool):
+                    # Function-based tools have no lifecycle; call directly.
+                    # Note: tools_kwargs (create_kwargs / release_kwargs) is intentionally
+                    # ignored here. Function tools are stateless and per-trajectory state
+                    # injection is not supported by design; use a BaseTool subclass instead.
+                    raw = await tool.call(tool_args)
+                    tool_execution_response, tool_reward, res = normalize_function_tool_return(raw)
+                else:
+                    # BaseTool subclass
+                    kwargs = tools_kwargs.get(tool_name, {})
+                    instance_id, _ = await tool.create(create_kwargs=kwargs.get("create_kwargs", {}))
+                    tool_execution_response, tool_reward, res = await tool.execute(
+                        instance_id, tool_args, agent_data=agent_data
+                    )
+            except FatalToolError:
+                raise
+            except Exception as e:
+                logger.warning(f"Error executing tool '{tool_name}': {e}")
+                return ToolResponse(text=f"Error executing tool '{tool_name}': {e}"), 0.0, {}
+            finally:
+                # Only BaseTool instances need release (function tools never set instance_id).
+                if tool and instance_id and not isinstance(tool, FunctionTool):
+                    await tool.release(instance_id)
 
         tool_response_text = tool_execution_response.text
         if tool_response_text and len(tool_response_text) > self.max_tool_response_length:

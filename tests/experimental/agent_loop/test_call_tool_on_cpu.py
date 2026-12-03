@@ -96,9 +96,11 @@ def _make_tool_agent_loop(
     tool_response_truncate_side: str = "left",
 ):
     """Create a minimal ToolAgentLoop instance with only the fields _call_tool needs."""
+    from verl.experimental.agent_loop.interaction_scheduler import InteractionScheduler
     from verl.experimental.agent_loop.tool_agent_loop import ToolAgentLoop
 
     mock = MagicMock(spec=ToolAgentLoop)
+    mock.interaction_scheduler = InteractionScheduler()
     mock.tools = tools
     mock.max_tool_response_length = max_tool_response_length
     mock.tool_response_truncate_side = tool_response_truncate_side

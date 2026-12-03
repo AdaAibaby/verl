@@ -62,18 +62,21 @@ class SingleTurnAgentLoop(AgentLoopBase):
 
         # 3. generate sequences
         metrics = {}
-        with simple_timer("generate_sequences", metrics):
-            request_id = f"det-{priority}" if getattr(self.rollout_config, "full_determinism", False) else uuid4().hex
-            output: TokenOutput = await self.server_manager.generate(
-                request_id=request_id,
-                prompt_ids=prompt_ids,
-                sampling_params=sampling_params,
-                image_data=images,
-                audio_data=audios,
-                video_data=videos,
-                mm_processor_kwargs=mm_processor_kwargs,
-                priority=priority,
-            )
+        async with self.interaction_scheduler.generation_scope():
+            with simple_timer("generate_sequences", metrics):
+                request_id = (
+                    f"det-{priority}" if getattr(self.rollout_config, "full_determinism", False) else uuid4().hex
+                )
+                output: TokenOutput = await self.server_manager.generate(
+                    request_id=request_id,
+                    prompt_ids=prompt_ids,
+                    sampling_params=sampling_params,
+                    image_data=images,
+                    audio_data=audios,
+                    video_data=videos,
+                    mm_processor_kwargs=mm_processor_kwargs,
+                    priority=priority,
+                )
         if metrics.get("num_preempted") is None:
             metrics["num_preempted"] = output.num_preempted if output.num_preempted is not None else -1
 

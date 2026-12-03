@@ -31,6 +31,7 @@ import asyncio
 import logging
 import os
 import random
+import time
 from abc import ABC, abstractmethod
 from typing import Any, Optional
 from uuid import uuid4
@@ -45,6 +46,7 @@ from pydantic import BaseModel, ConfigDict
 from tensordict import TensorDict
 from transformers import AutoProcessor, AutoTokenizer
 
+from verl.experimental.agent_loop.interaction_scheduler import InteractionScheduler, merge_scheduler_metrics
 from verl.experimental.agent_loop.utils import resolve_config_path
 from verl.protocol import DataProto
 from verl.tools.tool_registry import load_all_tools
@@ -224,11 +226,13 @@ class AgentLoopBase(ABC):
         processor: AutoProcessor,
         dataset_cls: type[RLHFDataset],
         data_config: DictConfigWrap,
+        interaction_scheduler: Optional[InteractionScheduler] = None,
         **kwargs,
     ):
         self.config = trainer_config.config
         self.rollout_config = self.config.actor_rollout_ref.rollout
         self.server_manager = server_manager
+        self.interaction_scheduler = interaction_scheduler or InteractionScheduler()
         self.tokenizer = tokenizer
         self.processor = processor
         self.dataset_cls = dataset_cls
@@ -536,6 +540,9 @@ class AgentLoopWorker:
                 teacher_client=teacher_client,
             )
 
+        # Shared by every trajectory of this worker so its semaphores act as worker-wide limits.
+        self.interaction_scheduler = InteractionScheduler.from_config(self.rollout_config.interaction_scheduler)
+
         # Load tools once per worker; each trajectory just reuses self.tools.
         tool_config_path = self.rollout_config.multi_turn.tool_config_path
         function_tool_path = self.rollout_config.multi_turn.function_tool_path
@@ -703,9 +710,14 @@ class AgentLoopWorker:
                 dataset_cls=self.dataset_cls,
                 data_config=DictConfigWrap(self.config.data),
                 tools=ToolListWrap(self.tools),
+                interaction_scheduler=self.interaction_scheduler,
             )
-            output: AgentLoopOutput = await agent_loop.run(sampling_params, **kwargs)
+            async with self.interaction_scheduler.trajectory_scope():
+                output: AgentLoopOutput = await agent_loop.run(sampling_params, **kwargs)
             return await self._agent_loop_postprocess(output, trajectory["validate"], **kwargs)
+
+    async def get_interaction_scheduler_metrics(self) -> dict[str, float]:
+        return self.interaction_scheduler.get_metrics(reset=True)
 
     def _pad_token_ids(
         self,
@@ -1233,20 +1245,34 @@ class AgentLoopManager:
             prompts.non_tensor_batch["priority"] = np.arange(len(prompts), dtype=np.int64)
 
         chunkes = prompts.chunk(len(self.agent_loop_workers))
+        rollout_start = time.perf_counter()
         outputs = await asyncio.gather(
             *[
                 worker.generate_sequences.remote(chunk)
                 for worker, chunk in zip(self.agent_loop_workers, chunkes, strict=True)
             ]
         )
+        rollout_wall_time = time.perf_counter() - rollout_start
         output = DataProto.concat(outputs)
 
         # calculate performance metrics
         metrics = [output.meta_info.pop("metrics") for output in outputs]  # List[List[Dict[str, str]]]
         timing = self._performance_metrics(metrics, output)
+        timing["agent_loop/rollout_wall_time_seconds"] = rollout_wall_time
+        timing["agent_loop/completed_trajectories"] = len(output)
+        timing["agent_loop/trajectory_per_second"] = len(output) / rollout_wall_time if rollout_wall_time > 0 else 0.0
+        timing.update(await self.get_interaction_scheduler_metrics())
 
         output.meta_info = {"timing": timing, **outputs[0].meta_info}
         return output
+
+    @auto_await
+    async def get_interaction_scheduler_metrics(self) -> dict[str, float]:
+        """Merged scheduler metrics of all workers for the interval since the previous call; resets them."""
+        per_worker = await asyncio.gather(
+            *[worker.get_interaction_scheduler_metrics.remote() for worker in self.agent_loop_workers]
+        )
+        return merge_scheduler_metrics(per_worker)
 
     def _performance_metrics(self, metrics: list[list[dict[str, str]]], output: DataProto) -> dict[str, float]:
         timing = {}

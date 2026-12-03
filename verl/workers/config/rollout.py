@@ -27,6 +27,7 @@ __all__ = [
     "MultiTurnConfig",
     "CustomAsyncServerConfig",
     "AgentLoopConfig",
+    "InteractionSchedulerConfig",
     "TraceConfig",
     "ServerConfig",
     "PrometheusConfig",
@@ -77,6 +78,35 @@ class AgentLoopConfig(BaseConfig):
     # Fully qualified class name for custom AgentLoopManager (e.g., "mypackage.module.MyManager").
     # Security: This class will be dynamically imported via importlib. Only use trusted class paths.
     agent_loop_manager_class: Optional[str] = None
+
+
+INTERACTION_SCHEDULER_POLICIES = ("disabled", "static_lane", "bubble_fill")
+
+
+@dataclass
+class InteractionSchedulerConfig(BaseConfig):
+    """Per-AgentLoopWorker limits on resident trajectories, LLM generation and tool calls."""
+
+    policy: str = "disabled"
+    max_resident_trajectories: int = 32
+    max_generation_concurrency: int = 8
+    max_tool_concurrency: int = 1
+
+    def __post_init__(self):
+        if self.policy not in INTERACTION_SCHEDULER_POLICIES:
+            raise ValueError(
+                f"interaction_scheduler.policy must be one of {INTERACTION_SCHEDULER_POLICIES}, got {self.policy!r}"
+            )
+        for name in ("max_resident_trajectories", "max_generation_concurrency", "max_tool_concurrency"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+                raise ValueError(f"interaction_scheduler.{name} must be a positive integer, got {value!r}")
+        if self.max_generation_concurrency > self.max_resident_trajectories:
+            raise ValueError(
+                "interaction_scheduler.max_generation_concurrency "
+                f"({self.max_generation_concurrency}) must be <= max_resident_trajectories "
+                f"({self.max_resident_trajectories})"
+            )
 
 
 @dataclass
@@ -219,6 +249,8 @@ class RolloutConfig(BaseConfig):
     calculate_log_probs: bool = False
 
     agent: AgentLoopConfig = field(default_factory=AgentLoopConfig)
+
+    interaction_scheduler: InteractionSchedulerConfig = field(default_factory=InteractionSchedulerConfig)
 
     trace: TraceConfig = field(default_factory=TraceConfig)
 
