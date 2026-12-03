@@ -30,7 +30,7 @@ export E2B_API_URL="${E2B_API_URL:-https://dev-e2b.xiaobei.top}"
 export E2B_DOMAIN="${E2B_DOMAIN:-dev-e2b.xiaobei.top}"
 export E2B_PROXY="${E2B_PROXY:-http://10.202.9.50:3928}"
 : "${E2B_API_KEY:?请通过九天 Secret 或 export E2B_API_KEY=... 设置密钥}"
-E2B_API_KEY=${E2B_API_KEY:-e2b_4291fc7c3dabdebbd3c0d12151d4e3762a55}
+export E2B_API_KEY=${E2B_API_KEY:-e2b_4291fc7c3dabdebbd3c0d12151d4e3762a55}
 
 MODEL_PATH="${MODEL_PATH:-/root/work/models/Qwen3-8B}"
 TRAINER_SCRIPT="${TRAINER_SCRIPT:-examples/gspo_trainer/run_qwen3_8b_fsdp.sh}"
