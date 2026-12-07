@@ -131,3 +131,7 @@ logs
 log
 outputs
 .history
+
+# Local runtime files
+ray_sessions/
+nohup.out

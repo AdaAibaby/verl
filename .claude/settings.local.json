@@ -1,0 +1,8 @@
+{
+  "permissions": {
+    "allow": [
+      "Read(//root/work/yexuemei/data/e2b-agent-smoke/**)",
+      "Read(//root/work/yexuemei/**)"
+    ]
+  }
+}

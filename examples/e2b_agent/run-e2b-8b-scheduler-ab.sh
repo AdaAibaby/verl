@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
-# Interaction scheduler A/B: runs each policy in POLICIES for TARGET_STEPS steps, then prints the comparison table.
-# Launch on every node (the platform sets RANK; rank 0 drives training, other ranks only join Ray):
-#   POLICIES="static_lane bubble_fill disabled" bash examples/e2b_agent/run-e2b-8b-scheduler-ab.sh
+# Interaction scheduler A/B test on one node with eight NPUs.
+# Runs each policy in POLICIES for TARGET_STEPS steps, then prints a comparison.
+#
+# Usage:
+#   export E2B_API_KEY='...'
+#   bash examples/e2b_agent/run-e2b-8b-scheduler-ab.sh
 
 set -euo pipefail
 
@@ -23,42 +26,53 @@ export MPLBACKEND=Agg
 export RAY_USAGE_STATS_ENABLED=0
 export RAY_USAGE_STATS_PROMPT_ENABLED=0
 
-# Same allocator behavior as the verified run; a process-wide override is inherited by vLLM workers.
+# Keep allocator behavior consistent with the verified training configuration.
 unset PYTORCH_NPU_ALLOC_CONF
 
 export E2B_API_URL="${E2B_API_URL:-https://dev-e2b.xiaobei.top}"
 export E2B_DOMAIN="${E2B_DOMAIN:-dev-e2b.xiaobei.top}"
 export E2B_PROXY="${E2B_PROXY:-http://10.202.9.50:3928}"
-: "${E2B_API_KEY:?请通过九天 Secret 或 export E2B_API_KEY=... 设置密钥}"
-export E2B_API_KEY=${E2B_API_KEY:-e2b_4291fc7c3dabdebbd3c0d12151d4e3762a55}
+export E2B_API_KEY=e2b_4291fc7c3dabdebbd3c0d12151d4e3762a55
+: "${E2B_API_KEY:?请通过平台 Secret 或 export E2B_API_KEY=... 设置密钥}"
 
 MODEL_PATH="${MODEL_PATH:-/root/work/models/Qwen3-8B}"
 TRAINER_SCRIPT="${TRAINER_SCRIPT:-examples/gspo_trainer/run_qwen3_8b_fsdp.sh}"
-TRAIN_FILE=/root/work/yexuemei/data/e2b-agent-gsm8k-full/train-full-fixed.parquet
-VAL_FILE=/root/work/yexuemei/data/e2b-agent-gsm8k-full/test-full-fixed.parquet
-TOOL_CONFIG=/root/work/yexuemei/verl/examples/e2b_agent/tool_config.yaml
 
+TRAIN_FILE="${TRAIN_FILE:-/root/work/yexuemei/data/e2b-agent-gsm8k-full/train-full-fixed.parquet}"
+VAL_FILE="${VAL_FILE:-/root/work/yexuemei/data/e2b-agent-gsm8k-full/test-full-fixed.parquet}"
+TOOL_CONFIG="${TOOL_CONFIG:-/root/work/yexuemei/verl/examples/e2b_agent/tool_config.yaml}"
+
+# A/B experiment configuration.
 POLICIES="${POLICIES:-static_lane bubble_fill}"
 TARGET_STEPS="${TARGET_STEPS:-2}"
+
 TRAIN_BATCH_SIZE="${TRAIN_BATCH_SIZE:-16}"
 PPO_MINI_BATCH_SIZE="${PPO_MINI_BATCH_SIZE:-${TRAIN_BATCH_SIZE}}"
 ROLLOUT_N="${ROLLOUT_N:-8}"
+
 AGENT_NUM_WORKERS="${AGENT_NUM_WORKERS:-1}"
 MAX_ASSISTANT_TURNS="${MAX_ASSISTANT_TURNS:-2}"
+
 MAX_RESIDENT_TRAJECTORIES="${MAX_RESIDENT_TRAJECTORIES:-32}"
 MAX_GENERATION_CONCURRENCY="${MAX_GENERATION_CONCURRENCY:-8}"
-MAX_TOOL_CONCURRENCY="${MAX_TOOL_CONCURRENCY:-1}"
+MAX_TOOL_CONCURRENCY="${MAX_TOOL_CONCURRENCY:-8}"
 
-TRAIN_NNODES="${TRAIN_NNODES:-4}"
+# One node, eight NPUs.
+TRAIN_NNODES="${TRAIN_NNODES:-1}"
 NPU_PER_NODE="${NPU_PER_NODE:-8}"
+
 SP_SIZE="${SP_SIZE:-2}"
 ROLLOUT_TP="${ROLLOUT_TP:-2}"
 ROLLOUT_GPU_MEM_UTIL="${ROLLOUT_GPU_MEM_UTIL:-0.40}"
+
 MAX_PROMPT_LENGTH="${MAX_PROMPT_LENGTH:-2048}"
 MAX_RESPONSE_LENGTH="${MAX_RESPONSE_LENGTH:-1536}"
 PPO_MAX_TOKEN_LEN_PER_GPU="${PPO_MAX_TOKEN_LEN_PER_GPU:-3072}"
 
-CLUSTER_RANK="${RANK:-0}"
+# A single-node task may not receive RANK from the platform.
+export RANK="${RANK:-0}"
+CLUSTER_RANK="${RANK}"
+
 RAYSTART_SCRIPT="${RAYSTART_SCRIPT:-/root/work/raystart.py}"
 RAY_HEAD_ADDRESS="${RAY_HEAD_ADDRESS:-127.0.0.1:6379}"
 RAY_CLUSTER_TIMEOUT="${RAY_CLUSTER_TIMEOUT:-1200}"
@@ -67,21 +81,28 @@ EXPERIMENT_ROOT="${EXPERIMENT_ROOT:-/root/work/yexuemei/experiments}"
 AUTO_RUN_ID_SCRIPT="${AUTO_RUN_ID_SCRIPT:-${EXPERIMENT_ROOT}/auto_run_id.py}"
 RUN_ID_PREFIX="${RUN_ID_PREFIX:-e2bsched}"
 
-: "${RANK:?多机启动时平台必须为每个节点设置 RANK，主节点为 0}"
-
+# Generate one run ID automatically unless explicitly provided.
 if [ -z "${RUN_ID:-}" ]; then
   test -f "${AUTO_RUN_ID_SCRIPT}"
-  RUN_ID="$("${PYTHON_BIN}" "${AUTO_RUN_ID_SCRIPT}" "${RUN_ID_PREFIX}")"
+  RUN_ID="$(
+    "${PYTHON_BIN}" \
+      "${AUTO_RUN_ID_SCRIPT}" \
+      "${RUN_ID_PREFIX}"
+  )"
 fi
 export RUN_ID
 
 AB_ROOT="${EXPERIMENT_ROOT}/e2b-scheduler-ab-${RUN_ID}"
 CLUSTER_RESULT_FILE="${AB_ROOT}/cluster-result.env"
-export TRAIN_NNODES NPU_PER_NODE RAY_CLUSTER_TIMEOUT
+
+export TRAIN_NNODES
+export NPU_PER_NODE
+export RAY_CLUSTER_TIMEOUT
 
 echo "Resolved RUN_ID=${RUN_ID}"
 echo "AB_ROOT=${AB_ROOT}"
 
+echo "===== Install runtime dependencies ====="
 bash /root/work/yexuemei/verl/jiutian-env/install-verl-runtim.sh
 bash /root/work/yexuemei/verl/jiutian-env/install_e2b_matplotlib_offline.sh
 
@@ -95,9 +116,12 @@ fi
 publish_cluster_result() {
   local exit_code=$?
   local result_tmp="${CLUSTER_RESULT_FILE}.$$"
+
   trap - EXIT
+
   printf 'CLUSTER_EXIT_CODE=%s\n' "${exit_code}" > "${result_tmp}"
   mv -f "${result_tmp}" "${CLUSTER_RESULT_FILE}"
+
   exit "${exit_code}"
 }
 
@@ -106,18 +130,30 @@ if [ "${CLUSTER_RANK}" = "0" ]; then
 fi
 
 echo "===== Start Ray node ====="
-echo "RANK=${CLUSTER_RANK} TRAIN_NNODES=${TRAIN_NNODES} NPU_PER_NODE=${NPU_PER_NODE}"
+echo "RANK=${CLUSTER_RANK}"
+echo "TRAIN_NNODES=${TRAIN_NNODES}"
+echo "NPU_PER_NODE=${NPU_PER_NODE}"
+
 test -f "${RAYSTART_SCRIPT}"
 
 RAYSTART_LOG="${AB_ROOT}/logs/raystart-${CLUSTER_RANK}.launcher.log"
-setsid -f "${PYTHON_BIN}" "${RAYSTART_SCRIPT}" > "${RAYSTART_LOG}" 2>&1
+
+setsid -f \
+  "${PYTHON_BIN}" \
+  "${RAYSTART_SCRIPT}" \
+  > "${RAYSTART_LOG}" 2>&1
+
 echo "RAYSTART_LOG=${RAYSTART_LOG}"
 
+# This branch is retained so the script can still be overridden for multi-node
+# experiments, although the default configuration is now one node.
 if [ "${CLUSTER_RANK}" != "0" ]; then
   echo "Worker rank ${CLUSTER_RANK} waiting for ${CLUSTER_RESULT_FILE}"
+
   while [ ! -f "${CLUSTER_RESULT_FILE}" ]; do
     sleep 5
   done
+
   # shellcheck disable=SC1090
   source "${CLUSTER_RESULT_FILE}"
   exit "${CLUSTER_EXIT_CODE}"
@@ -126,49 +162,96 @@ fi
 export RAY_ADDRESS="${RAY_HEAD_ADDRESS}"
 
 echo "===== Wait for ${TRAIN_NNODES}-node Ray cluster ====="
+
 "${PYTHON_BIN}" - <<'PY' 2>&1 | tee "${AB_ROOT}/logs/ray-cluster-check.log"
 import os
 import time
 
 import ray
 
+
 address = os.environ["RAY_ADDRESS"]
 expected_nodes = int(os.environ["TRAIN_NNODES"])
 npu_per_node = float(os.environ["NPU_PER_NODE"])
 timeout = float(os.environ["RAY_CLUSTER_TIMEOUT"])
+
 deadline = time.monotonic() + timeout
 last_error = None
 
 while time.monotonic() < deadline:
     try:
         if not ray.is_initialized():
-            ray.init(address=address, logging_level="WARNING")
-        alive = [node for node in ray.nodes() if node.get("Alive")]
+            ray.init(
+                address=address,
+                logging_level="WARNING",
+            )
+
+        alive = [
+            node
+            for node in ray.nodes()
+            if node.get("Alive")
+        ]
+
         topology = {
-            node.get("NodeManagerAddress"): node.get("Resources", {}).get("NPU", 0)
+            node.get("NodeManagerAddress"):
+                node.get("Resources", {}).get("NPU", 0)
             for node in alive
         }
-        print(f"Ray topology: {topology}", flush=True)
-        if len(topology) == expected_nodes and all(value == npu_per_node for value in topology.values()):
-            print(f"RAY_CLUSTER_READY address={address} topology={topology}", flush=True)
+
+        print(
+            f"Ray topology: {topology}",
+            flush=True,
+        )
+
+        topology_ready = (
+            len(topology) == expected_nodes
+            and all(
+                value == npu_per_node
+                for value in topology.values()
+            )
+        )
+
+        if topology_ready:
+            print(
+                f"RAY_CLUSTER_READY "
+                f"address={address} "
+                f"topology={topology}",
+                flush=True,
+            )
             ray.shutdown()
             break
-        last_error = f"expected {expected_nodes} nodes x {npu_per_node:g} NPU, got {topology}"
+
+        last_error = (
+            f"expected {expected_nodes} nodes "
+            f"x {npu_per_node:g} NPU, "
+            f"got {topology}"
+        )
+
     except Exception as exc:
         last_error = repr(exc)
+
         if ray.is_initialized():
             ray.shutdown()
+
     time.sleep(5)
+
 else:
-    raise TimeoutError(f"Ray cluster was not ready within {timeout:g}s: {last_error}")
+    raise TimeoutError(
+        f"Ray cluster was not ready within "
+        f"{timeout:g}s: {last_error}"
+    )
 PY
 
+echo "===== Experiment configuration ====="
+
 cat <<EOF | tee "${AB_ROOT}/config.txt"
+RUN_ID=${RUN_ID}
 POLICIES=${POLICIES}
 MODEL_PATH=${MODEL_PATH}
 TRAINER_SCRIPT=${TRAINER_SCRIPT}
 TRAIN_NNODES=${TRAIN_NNODES}
 NPU_PER_NODE=${NPU_PER_NODE}
+TOTAL_NPUS=$((TRAIN_NNODES * NPU_PER_NODE))
 TARGET_STEPS=${TARGET_STEPS}
 TRAIN_BATCH_SIZE=${TRAIN_BATCH_SIZE}
 PPO_MINI_BATCH_SIZE=${PPO_MINI_BATCH_SIZE}
@@ -192,18 +275,29 @@ test -f "${VAL_FILE}"
 test -f "${TOOL_CONFIG}"
 
 echo "===== E2B preflight ====="
-"${PYTHON_BIN}" -m verl.tools.e2b_preflight --tool-config "${TOOL_CONFIG}" 2>&1 | tee "${AB_ROOT}/logs/e2b-preflight.log"
+
+"${PYTHON_BIN}" \
+  -m verl.tools.e2b_preflight \
+  --tool-config "${TOOL_CONFIG}" \
+  2>&1 | tee "${AB_ROOT}/logs/e2b-preflight.log"
 
 COMPARE_ARGS=()
 AB_STATUS=0
+
 for POLICY in ${POLICIES}; do
   RUN_ROOT="${AB_ROOT}/${POLICY}"
-  mkdir -p "${RUN_ROOT}/rollouts" "${RUN_ROOT}/checkpoints"
+
+  mkdir -p \
+    "${RUN_ROOT}/rollouts" \
+    "${RUN_ROOT}/checkpoints"
+
   echo "===== Run policy=${POLICY} ====="
 
-  # Whole-run wall clock, including Ray actor startup and model loading.
+  # Whole-run wall clock, including actor startup and model loading.
   POLICY_START_EPOCH="$(date +%s.%N)"
+
   set +e
+
   (
     NNODES="${TRAIN_NNODES}" \
     NPUS_PER_NODE="${NPU_PER_NODE}" \
@@ -258,22 +352,44 @@ for POLICY in ${POLICIES}; do
       actor_rollout_ref.actor.fsdp_config.use_torch_compile=False \
       +ray_kwargs.ray_init.address="${RAY_ADDRESS}" \
       +ray_kwargs.ray_init.runtime_env.env_vars.VERL_LOGGING_LEVEL=INFO
+
   ) 2>&1 | tee "${RUN_ROOT}/train.log"
+
   TRAIN_RC=${PIPESTATUS[0]}
+
   set -e
-  POLICY_WALL_TIME="$(awk -v s="${POLICY_START_EPOCH}" -v e="$(date +%s.%N)" 'BEGIN {printf "%.1f", e - s}')"
-  echo "EXPERIMENT_WALL_TIME_SECONDS=${POLICY_WALL_TIME}" | tee -a "${RUN_ROOT}/train.log"
-  echo "policy=${POLICY} TRAIN_EXIT_CODE=${TRAIN_RC} EXPERIMENT_WALL_TIME_SECONDS=${POLICY_WALL_TIME}" \
+
+  POLICY_WALL_TIME="$(
+    awk \
+      -v s="${POLICY_START_EPOCH}" \
+      -v e="$(date +%s.%N)" \
+      'BEGIN {printf "%.1f", e - s}'
+  )"
+
+  echo \
+    "EXPERIMENT_WALL_TIME_SECONDS=${POLICY_WALL_TIME}" \
+    | tee -a "${RUN_ROOT}/train.log"
+
+  echo \
+    "policy=${POLICY} TRAIN_EXIT_CODE=${TRAIN_RC} EXPERIMENT_WALL_TIME_SECONDS=${POLICY_WALL_TIME}" \
     | tee -a "${AB_ROOT}/exit-codes.txt"
+
   if [ "${TRAIN_RC}" -ne 0 ]; then
     AB_STATUS=1
   fi
 
-  COMPARE_ARGS+=("${POLICY}=${RUN_ROOT}/train.log")
+  COMPARE_ARGS+=(
+    "${POLICY}=${RUN_ROOT}/train.log"
+  )
 done
 
 echo "===== Scheduler A/B comparison ====="
-"${PYTHON_BIN}" examples/e2b_agent/compare_scheduler_runs.py "${COMPARE_ARGS[@]}" | tee "${AB_ROOT}/comparison.md"
+
+"${PYTHON_BIN}" \
+  examples/e2b_agent/compare_scheduler_runs.py \
+  "${COMPARE_ARGS[@]}" \
+  | tee "${AB_ROOT}/comparison.md"
+
 echo "AB_ROOT=${AB_ROOT}"
 
 exit "${AB_STATUS}"

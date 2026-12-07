@@ -1,0 +1,91 @@
+{
+  "parsed_records": 30,
+  "min_step": 0,
+  "max_step": 29,
+  "series": {
+    "critic/score/mean": {
+      "first": {
+        "step": 1,
+        "value": 0.8515625
+      },
+      "last": {
+        "step": 29,
+        "value": 0.96875
+      },
+      "min": 0.75,
+      "max": 0.96875
+    },
+    "critic/rewards/mean": {
+      "first": {
+        "step": 1,
+        "value": 0.8515625
+      },
+      "last": {
+        "step": 29,
+        "value": 0.96875
+      },
+      "min": 0.75,
+      "max": 0.96875
+    },
+    "actor/pg_loss": {
+      "first": {
+        "step": 1,
+        "value": 0.0001512428279966116
+      },
+      "last": {
+        "step": 29,
+        "value": 0.00011027581058442593
+      },
+      "min": 3.9727892726659775e-06,
+      "max": 0.00045194802805781364
+    },
+    "actor/grad_norm": {
+      "first": {
+        "step": 1,
+        "value": 0.5848473459482193
+      },
+      "last": {
+        "step": 29,
+        "value": 0.30612577497959137
+      },
+      "min": 0.11925269663333893,
+      "max": 1.9439990818500519
+    },
+    "response_length/mean": {
+      "first": {
+        "step": 1,
+        "value": 677.0078125
+      },
+      "last": {
+        "step": 29,
+        "value": 565.296875
+      },
+      "min": 525.203125,
+      "max": 854.4609375
+    },
+    "val-aux/openai/gsm8k/reward/mean@1": {
+      "first": {
+        "step": 0,
+        "value": 0.8066717210007581
+      },
+      "last": {
+        "step": 20,
+        "value": 0.9006823351023503
+      },
+      "min": 0.8066717210007581,
+      "max": 0.9006823351023503
+    },
+    "val-core/openai/gsm8k/acc/mean@1": {
+      "first": {
+        "step": 0,
+        "value": 0.8066717210007581
+      },
+      "last": {
+        "step": 20,
+        "value": 0.9006823351023503
+      },
+      "min": 0.8066717210007581,
+      "max": 0.9006823351023503
+    }
+  }
+}
