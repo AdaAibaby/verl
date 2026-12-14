@@ -48,6 +48,7 @@ _MAX_CODE_CHARS_LIMIT = 24000
 
 @dataclass(frozen=True)
 class E2BPythonToolConfig:
+    """Validated tool_config.yaml block. Frozen so that a running trajectory cannot mutate the limits."""
     template: Optional[str] = None
     max_concurrency: int = 1
     sandbox_ttl_s: float = 600.0
@@ -59,6 +60,10 @@ class E2BPythonToolConfig:
 
     @classmethod
     def from_dict(cls, config: dict) -> "E2BPythonToolConfig":
+        """Parse and validate one YAML tool config.
+
+        Unknown keys are rejected so that a typo in a limit cannot silently fall back to the default.
+        """
         values = dict(config)
         if values.pop("type", "native") != "native":
             raise SandboxConfigurationError("E2BPythonTool requires config.type == 'native'.")
@@ -89,6 +94,7 @@ class E2BPythonToolConfig:
                 raise SandboxConfigurationError(f"{f.name} must be > 0, got {value}")
         if cfg.max_code_chars > _MAX_CODE_CHARS_LIMIT:
             raise SandboxConfigurationError(f"max_code_chars must be <= {_MAX_CODE_CHARS_LIMIT}")
+        # The TTL is enforced server-side from create time, so it has to cover the whole call.
         lifecycle_budget = cfg.create_request_timeout_s + cfg.command_timeout_s + cfg.close_request_timeout_s
         if cfg.sandbox_ttl_s < lifecycle_budget:
             raise SandboxConfigurationError(
@@ -100,11 +106,13 @@ class E2BPythonToolConfig:
 
 def build_python_command(code: str) -> str:
     """Write code to a temp file via base64 so no model-generated text is interpreted by the shell."""
+    # mktemp plus base64 keeps model output out of argv, where it would show up in the process list.
     encoded = base64.b64encode(code.encode("utf-8")).decode("ascii")
     return f'f="$(mktemp)" && printf %s {shlex.quote(encoded)} | base64 -d > "$f" && python3 "$f"'
 
 
 def format_result(result: SandboxResult, timeout_s: float) -> str:
+    """Render a sandbox result as the tool observation text that the model sees."""
     # Status goes last: ToolAgentLoop truncates from the left by default, keeping the tail.
     parts = []
     if result.stdout:
@@ -123,6 +131,11 @@ def format_result(result: SandboxResult, timeout_s: float) -> str:
 
 
 def _to_tool_error(exc: SandboxError) -> FatalToolError:
+    """Map a SandboxError onto the tool-layer error taxonomy.
+
+    Configuration and authentication faults are fatal: retrying them would burn the whole rollout.
+    Everything else is transient and the agent loop may retry the tool call.
+    """
     fatal = isinstance(exc, (SandboxConfigurationError, SandboxAuthenticationError))
     cls = FatalToolError if fatal else TransientToolError
     error = cls(f"{type(exc).__name__}: {exc}")
@@ -138,6 +151,7 @@ class E2BPythonTool(BaseTool):
     """
 
     def __init__(self, config: dict, tool_schema: OpenAIFunctionToolSchema):
+        """Local validation only: config, SDK version and environment variables. No network call here."""
         self.tool_config = E2BPythonToolConfig.from_dict(config)
         super().__init__(config, tool_schema)
         self.backend = E2BBackend(
@@ -149,6 +163,7 @@ class E2BPythonTool(BaseTool):
         self._handles: dict[str, SandboxHandle] = {}
 
     async def create(self, instance_id: Optional[str] = None, **kwargs) -> tuple[str, ToolResponse]:
+        """Allocate one sandbox for a tool call and return the instance id that identifies it."""
         request = SandboxCreateRequest(
             template=self.tool_config.template,
             sandbox_ttl_s=self.tool_config.sandbox_ttl_s,
@@ -164,9 +179,15 @@ class E2BPythonTool(BaseTool):
 
     @rollout_trace_op
     async def execute(self, instance_id: str, parameters: dict[str, Any], **kwargs) -> tuple[ToolResponse, float, dict]:
+        """Run parameters['code'] in the sandbox bound to instance_id.
+
+        Input validation failures are returned as tool text instead of raising, so that the model sees
+        the error and can correct itself on the next turn.
+        """
         handle = self._handles.get(instance_id)
         if handle is None:
             raise FatalToolError(f"E2BPythonTool.execute called with unknown instance_id {instance_id}")
+        # Metrics are emitted on the validation-error paths too, so bad tool calls stay visible.
         metrics = {
             "sandbox/backend": BACKEND_NAME,
             "sandbox/queue_ms": handle.queue_ms,
@@ -188,6 +209,7 @@ class E2BPythonTool(BaseTool):
                 metrics,
             )
 
+        # instance_id doubles as the request id, which ties tool logs to backend logs for one call.
         timeout_s = self.tool_config.command_timeout_s
         request = SandboxExecuteRequest(command=build_python_command(code), timeout_s=timeout_s, request_id=instance_id)
         try:
@@ -209,9 +231,11 @@ class E2BPythonTool(BaseTool):
         return ToolResponse(text=format_result(result, timeout_s)), 0.0, metrics
 
     async def release(self, instance_id: str, **kwargs) -> None:
+        """Close the sandbox bound to instance_id. Idempotent and never raises into the agent loop."""
         handle = self._handles.pop(instance_id, None)
         if handle is None:
             return
+        # A cleanup failure must not fail the trajectory, so the error is logged and swallowed below.
         try:
             await self.backend.close(handle)
         except SandboxError as exc:

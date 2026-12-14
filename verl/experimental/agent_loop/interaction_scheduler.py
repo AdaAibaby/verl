@@ -33,11 +33,17 @@ from typing import Any
 logger = logging.getLogger(__file__)
 logger.setLevel(os.getenv("VERL_LOGGING_LEVEL", "WARN"))
 
+# Policy ids are exported as a float metric so the active policy shows up on the same dashboard as the counters.
 POLICY_IDS = {"disabled": 0, "static_lane": 1, "bubble_fill": 2}
 METRIC_PREFIX = "interaction_scheduler/"
 
 
 class InteractionScheduler:
+    """Shared concurrency gate for one AgentLoopWorker.
+
+    Three bounded semaphores guard resident trajectories, concurrent generations and concurrent tool
+    calls. Metrics are interval scoped, so each training step reports its own window.
+    """
     def __init__(
         self,
         policy: str = "disabled",
@@ -86,6 +92,7 @@ class InteractionScheduler:
         return self.policy != "disabled"
 
     def _reset_metrics(self) -> None:
+        """Start a new measurement interval. Peaks seed from current occupancy rather than from zero."""
         self._metrics = {
             "resident_max_observed": self._resident,
             "generation_max_observed": self._generating,
@@ -104,10 +111,12 @@ class InteractionScheduler:
         self._window_end = None
 
     def _observe(self, key: str, value: int) -> None:
+        """Track the running maximum of a gauge."""
         if value > self._metrics[key]:
             self._metrics[key] = value
 
     async def _acquire(self, sem: asyncio.Semaphore, kind: str) -> None:
+        """Acquire a semaphore and record the wait only when the caller actually blocked."""
         must_wait = sem.locked()
         start = time.monotonic()
         await sem.acquire()
@@ -116,6 +125,7 @@ class InteractionScheduler:
             self._metrics[f"{kind}_wait_seconds"] += time.monotonic() - start
 
     async def enter_trajectory(self) -> None:
+        """Admit a trajectory. Under static_lane it also takes the generation slot it holds for life."""
         if self.enabled:
             await self._resident_sem.acquire()
         # A static_lane trajectory queued for its lane is already resident.
@@ -127,11 +137,13 @@ class InteractionScheduler:
             try:
                 await self._acquire(self._generation_sem, "generation")
             except BaseException:
+                    # Roll residency back if the lane acquire is cancelled, otherwise the permit leaks.
                 self._resident -= 1
                 self._resident_sem.release()
                 raise
 
     def exit_trajectory(self) -> None:
+        """Release everything the trajectory holds and close the active window at this instant."""
         if self.policy == "static_lane":
             self._generation_sem.release()
         self._resident -= 1
@@ -141,6 +153,7 @@ class InteractionScheduler:
 
     @asynccontextmanager
     async def trajectory_scope(self):
+        """Context manager form of enter/exit. Counts the trajectory as completed only on a clean exit."""
         await self.enter_trajectory()
         try:
             yield
@@ -190,6 +203,7 @@ class InteractionScheduler:
     def _active_window_seconds(self) -> float:
         if self._window_start is None:
             return 0.0
+        # While trajectories are still resident the window has no end yet, so measure up to now.
         end = time.monotonic() if self._resident or self._window_end is None else self._window_end
         return max(end - self._window_start, 0.0)
 

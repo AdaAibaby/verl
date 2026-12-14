@@ -46,13 +46,18 @@ E2B_SDK_REQUIREMENT = ">=2.50.0,<2.51"
 # Commands run under coreutils `timeout`, so a user-code timeout is a normal exit status (124, or 137
 # after the kill-after SIGKILL) and any SDK-level timeout can be treated as an infrastructure failure.
 _TIMEOUT_EXIT_CODES = (124, 137)
+# Grace period between SIGTERM and SIGKILL in the in-sandbox timeout wrapper.
 _KILL_AFTER_S = 5.0
+# Added on top of every SDK request timeout so the SDK can raise its own typed error before the local
+# asyncio.wait_for backstop fires.
 _SDK_GRACE_S = 10.0
+# Upper bound on error text copied into SandboxError messages; keeps remote tracebacks out of the logs.
 _MAX_ERROR_CHARS = 500
 
 
 def load_e2b_sdk() -> Any:
     """Import the E2B SDK and check the pinned version. Raises ``SandboxConfigurationError``."""
+    # Imported lazily so that importing verl does not require the E2B SDK to be installed.
     from importlib.metadata import PackageNotFoundError, version
 
     from packaging.specifiers import SpecifierSet
@@ -75,6 +80,10 @@ def load_e2b_sdk() -> Any:
 
 @dataclass(frozen=True)
 class E2BConnectionSettings:
+    """Connection parameters for one E2B deployment, resolved from the environment.
+
+    api_key and proxy are excluded from repr so credentials never reach a log line or a Ray traceback.
+    """
     api_key: str = field(repr=False)
     domain: Optional[str] = None
     api_url: Optional[str] = None
@@ -82,6 +91,10 @@ class E2BConnectionSettings:
 
     @classmethod
     def from_env(cls) -> "E2BConnectionSettings":
+        """Build settings from E2B_API_KEY / E2B_DOMAIN / E2B_API_URL / E2B_PROXY.
+
+        Raises SandboxConfigurationError when the key is missing or neither endpoint is set.
+        """
         api_key = os.environ.get("E2B_API_KEY", "").strip()
         domain = os.environ.get("E2B_DOMAIN", "").strip() or None
         api_url = os.environ.get("E2B_API_URL", "").strip() or None
@@ -99,6 +112,7 @@ class E2BConnectionSettings:
         )
 
     def api_params(self) -> dict[str, Any]:
+        """Keyword arguments forwarded to every SDK call. Unset fields are omitted so the SDK keeps its defaults."""
         params: dict[str, Any] = {"api_key": self.api_key}
         if self.domain is not None:
             params["domain"] = self.domain
@@ -111,6 +125,11 @@ class E2BConnectionSettings:
 
 @dataclass
 class _SessionRecord:
+    """Bookkeeping for one alive sandbox session.
+
+    holds_permit records whether this session still owns a capacity permit, so the permit is released
+    exactly once no matter which path tears the session down.
+    """
     sandbox: Any
     create_request: SandboxCreateRequest
     created_at: float
@@ -123,16 +142,25 @@ class _SessionRecord:
 
 
 def sandbox_id_hash(sandbox_id: str) -> str:
+    """Short digest of a sandbox id, used in logs so that raw ids are never persisted."""
     return hashlib.sha256(sandbox_id.encode()).hexdigest()[:12]
 
 
 def _truncate_tail(text: str, limit: int) -> tuple[str, bool]:
+    """Keep the last limit characters; returns the text and whether it was truncated.
+
+    The tail is kept because a Python traceback and the failing assertion appear at the end of the output.
+    """
     if len(text) <= limit:
         return text, False
     return text[-limit:], True
 
 
 def _sdk_types(sdk: Any, *names: str) -> tuple[type, ...]:
+    """Resolve SDK exception classes by name, skipping names absent from the installed version.
+
+    Keeps isinstance checks working across E2B SDK releases that add or rename exception types.
+    """
     return tuple(t for t in (getattr(sdk, n, None) for n in names) if isinstance(t, type))
 
 
@@ -151,6 +179,7 @@ class E2BBackend:
         max_output_chars: int = 16000,
         sdk: Any = None,
     ):
+        """max_concurrency bounds sandboxes alive in this process; sdk is injectable for tests."""
         if max_concurrency < 1:
             raise SandboxConfigurationError(f"max_concurrency must be >= 1, got {max_concurrency}")
         self._settings = settings
@@ -164,15 +193,23 @@ class E2BBackend:
 
     @property
     def active_sessions(self) -> int:
+        """Sandboxes currently tracked as alive: created and not yet closed."""
         return len(self._sessions)
 
     async def create(self, request: SandboxCreateRequest) -> SandboxHandle:
+        """Acquire a capacity permit, then create a remote sandbox.
+
+        The permit is released on every failure path. On a local timeout the remote sandbox may still
+        exist and is left to its server-side TTL.
+        """
         queue_start = time.monotonic()
         await self._capacity.acquire()
         queue_ms = (time.monotonic() - queue_start) * 1000
 
         create_start = time.monotonic()
         try:
+            # Two timeout layers: request_timeout is enforced by the SDK, wait_for is the local backstop
+            # for an SDK call that never returns.
             sandbox = await asyncio.wait_for(
                 self._sdk.AsyncSandbox.create(
                     template=request.template,
@@ -184,6 +221,7 @@ class E2BBackend:
                 timeout=request.request_timeout_s + _SDK_GRACE_S,
             )
         except BaseException as exc:
+            # Release capacity before mapping the error; error mapping must not hold a permit.
             self._capacity.release()
             if isinstance(exc, asyncio.CancelledError):
                 raise
@@ -207,6 +245,11 @@ class E2BBackend:
         return SandboxHandle(sandbox_id=sandbox_id, backend=BACKEND_NAME, queue_ms=queue_ms, create_ms=create_ms)
 
     async def execute(self, handle: SandboxHandle, request: SandboxExecuteRequest) -> SandboxResult:
+        """Run one command in an existing sandbox.
+
+        Never retries. A non-zero exit code is a normal SandboxResult and only infrastructure faults
+        raise. CancelledError propagates untouched so the agent loop can abort a trajectory.
+        """
         record = self._sessions.get(handle.sandbox_id)
         if record is None:
             raise SandboxNotFoundError(f"Unknown sandbox handle {sandbox_id_hash(handle.sandbox_id)}")
@@ -230,6 +273,7 @@ class E2BBackend:
                 )
                 stdout, stderr, exit_code = result.stdout, result.stderr, result.exit_code
             except tuple(_sdk_types(self._sdk, "CommandExitException")) as exc:
+                    # The SDK raises on a non-zero exit; unwrap it back into a normal result.
                 stdout, stderr, exit_code = exc.stdout, exc.stderr, exc.exit_code
         except BaseException as exc:
             record.state = "failed"
@@ -237,6 +281,7 @@ class E2BBackend:
                 raise
             raise self._map_error(exc, "execute", SandboxExecutionError) from exc
 
+        # A non-zero exit is a normal outcome, so the session returns to ready and stays reusable.
         record.state = "ready"
         elapsed_ms = (time.monotonic() - start) * 1000
         # Client-side elapsed time is always >= remote elapsed time, so this cannot misfire on fast exits.
@@ -253,6 +298,8 @@ class E2BBackend:
         )
 
     async def reset(self, handle: SandboxHandle) -> SandboxHandle:
+        """Close and recreate with the original request. The sandbox id changes, so callers must use
+        the returned handle."""
         record = self._sessions.get(handle.sandbox_id)
         if record is None:
             raise SandboxNotFoundError(f"Unknown sandbox handle {sandbox_id_hash(handle.sandbox_id)}")
@@ -266,6 +313,7 @@ class E2BBackend:
         record = self._sessions.get(handle.sandbox_id)
         if record is None:
             return
+        # The first caller creates the shared close task; later callers await that same task.
         if record.close_task is None:
             record.state = "closing"
             task = asyncio.get_running_loop().create_task(self._close_remote(handle.sandbox_id, record))
@@ -277,9 +325,12 @@ class E2BBackend:
             raise error
 
     async def health_check(self) -> bool:
+        """Deferred to P1. Use verl.tools.e2b_preflight for the pre-training reachability check."""
         raise NotImplementedError("health_check is deferred to P1; use verl.tools.e2b_preflight before training.")
 
     async def _close_remote(self, sandbox_id: str, record: _SessionRecord) -> Optional[SandboxError]:
+        """Kill the remote sandbox once. Returns the error instead of raising so that every awaiter of
+        the shared close task observes the same outcome."""
         start = time.monotonic()
         error: Optional[SandboxError] = None
         try:
@@ -297,6 +348,7 @@ class E2BBackend:
                 type(exc).__name__,
             )
         finally:
+            # Local teardown runs even when the remote kill fails; the server-side TTL is the backstop.
             record.state = "closed"
             self._sessions.pop(sandbox_id, None)
             if record.holds_permit:
@@ -313,15 +365,22 @@ class E2BBackend:
 
     @staticmethod
     def _wrap_with_timeout(command: str, timeout_s: float) -> str:
+        """Wrap user code in coreutils timeout so an overrun becomes an exit status, not an SDK error."""
         return f"timeout -k {_KILL_AFTER_S:g}s {timeout_s:g}s bash -c {shlex.quote(command)}"
 
     def _safe_message(self, exc: BaseException) -> str:
+        """Error text with the API key redacted and the length capped."""
         message = str(exc) or type(exc).__name__
         if self._settings.api_key:
             message = message.replace(self._settings.api_key, "***")
         return message[:_MAX_ERROR_CHARS]
 
     def _map_error(self, exc: BaseException, operation: str, default: type[SandboxError]) -> SandboxError:
+        """Translate an SDK exception into the matching SandboxError subclass.
+
+        Mapping by exception type keeps the retry decision in one place: the tool layer only needs to
+        know whether an error is fatal or transient.
+        """
         sdk = self._sdk
         message = f"E2B {operation} failed ({type(exc).__name__}): {self._safe_message(exc)}"
         if isinstance(exc, _sdk_types(sdk, "AuthenticationException")):
