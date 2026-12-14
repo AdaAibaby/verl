@@ -52,18 +52,29 @@ from collections.abc import Generator, Iterator
 from dataclasses import dataclass
 from unittest.mock import patch
 
-import ray.util.collective as collective
 import torch
 import zmq
 
-with patch("importlib.metadata.distributions", return_value=[]):
-    import cupy as cp
+from verl.utils.device import get_device_name
 
 from .base import CheckpointEngineRegistry
 from .delta_sync.encode import DeltaFlush, DeltaParam
 from .delta_sync.encode import checksum as _checksum
 from .delta_sync.sparse_gather import gather_slot_entries_to_rank0
-from .nccl_checkpoint_engine import MasterMetadata, NCCLCheckpointEngine
+
+try:
+    import ray.util.collective as collective
+
+    with patch("importlib.metadata.distributions", return_value=[]):
+        import cupy as cp
+
+    from .nccl_checkpoint_engine import MasterMetadata, NCCLCheckpointEngine
+except ImportError:
+    # Ascend: no cupy / ray NCCL collective. The delta protocol is device-agnostic, so build on
+    # HCCLCheckpointEngine (zmq + StatelessProcessGroup) and override only the broadcast seam.
+    cp = collective = None
+    from .hccl_checkpoint_engine import HCCLCheckpointEngine as NCCLCheckpointEngine
+    from .hccl_checkpoint_engine import MasterMetadata
 
 logger = logging.getLogger(__name__)
 
@@ -215,7 +226,6 @@ class _GatherQueue:
                     self._consume(name, dtype_str, tuple(shape), _prodshape(shape), aidx, aval)
 
 
-@CheckpointEngineRegistry.register("delta_sharded")
 class DeltaShardedCheckpointEngine(NCCLCheckpointEngine):
     """Sparse delta weight sync over NCCL, diffed on each rank's local shard.
 
@@ -279,17 +289,22 @@ class DeltaShardedCheckpointEngine(NCCLCheckpointEngine):
         }
         self.socket.send_string(self.topic, flags=zmq.SNDMORE)
         self.socket.send_pyobj(meta)
-        pos_u8 = flush.positions_cpu.to("cuda", non_blocking=True).contiguous().view(torch.uint8)
+        pos_u8 = flush.positions_cpu.to(get_device_name(), non_blocking=True).contiguous().view(torch.uint8)
         val_u8 = flush.values_gpu.contiguous().view(torch.uint8)
-        # Stage into cupy-owned buffers: ray's NCCL broadcast is enqueued on a separate
-        # stream with no recordStream on its inputs, so broadcasting a zero-copy view of
-        # these torch tensors (freed right after this call) would race with allocator reuse.
-        pos_cp = cp.empty(pos_u8.numel(), dtype=cp.uint8)
-        val_cp = cp.empty(val_u8.numel(), dtype=cp.uint8)
-        pos_cp[:] = cp.asarray(pos_u8)
-        val_cp[:] = cp.asarray(val_u8)
-        collective.broadcast(pos_cp, src_rank=0, group_name=self.group_name)
-        collective.broadcast(val_cp, src_rank=0, group_name=self.group_name)
+        self._bcast_send(pos_u8)
+        self._bcast_send(val_u8)
+
+    # Transport seam: the only two methods that touch the broadcast backend.
+    def _bcast_send(self, t: torch.Tensor) -> None:
+        # Stage into cupy-owned buffers: ray's NCCL broadcast runs on a separate stream with no
+        # recordStream on its inputs, so a zero-copy view of a torch tensor freed right after
+        # this call would race with allocator reuse.
+        arr = cp.empty(t.numel(), dtype=cp.uint8)
+        arr[:] = cp.asarray(t)
+        collective.broadcast(arr, src_rank=0, group_name=self.group_name)
+
+    def _bcast_recv(self, t: torch.Tensor) -> None:
+        collective.broadcast(t, src_rank=0, group_name=self.group_name)
 
     def _publish_values_flush(
         self, params: list[DeltaParam], values: torch.Tensor, is_last: bool, verify: bool = False
@@ -318,10 +333,7 @@ class DeltaShardedCheckpointEngine(NCCLCheckpointEngine):
         self.socket.send_string(self.topic, flags=zmq.SNDMORE)
         self.socket.send_pyobj(meta)
         val_u8 = values.view(torch.uint8)
-        # cupy-owned staging: same lifetime rationale as _publish_flush.
-        val_cp = cp.empty(val_u8.numel(), dtype=cp.uint8)
-        val_cp[:] = cp.asarray(val_u8)
-        collective.broadcast(val_cp, src_rank=0, group_name=self.group_name)
+        self._bcast_send(val_u8)
 
     def _release_staging_pool(self, phase: str) -> None:
         """Return the cupy staging pool's blocks to CUDA and log the evidence:
@@ -330,6 +342,8 @@ class DeltaShardedCheckpointEngine(NCCLCheckpointEngine):
         back (warning level so the default worker log level records it)."""
         from verl.utils.device import get_torch_device
 
+        if cp is None:  # HCCL stages plain torch tensors: no cupy pool to release
+            return
         pool = cp.get_default_memory_pool()
         held = pool.total_bytes()
         free_before, _ = get_torch_device().mem_get_info()
@@ -373,17 +387,17 @@ class DeltaShardedCheckpointEngine(NCCLCheckpointEngine):
             dense = meta.get("encoding") == "dense"
             val_dtype = getattr(torch, meta["val_dtype"])
             elem = torch.empty(0, dtype=val_dtype).element_size()
-            val_u8 = torch.empty(meta["val_numel"] * elem, dtype=torch.uint8, device="cuda")
+            val_u8 = torch.empty(meta["val_numel"] * elem, dtype=torch.uint8, device=get_device_name())
             if dense:
                 pos = None
-                collective.broadcast(val_u8, src_rank=0, group_name=self.group_name)
+                self._bcast_recv(val_u8)
             else:
-                pos = torch.empty(meta["pos_numel"], dtype=torch.uint8, device="cuda")
-                collective.broadcast(pos, src_rank=0, group_name=self.group_name)
-                collective.broadcast(val_u8, src_rank=0, group_name=self.group_name)
+                pos = torch.empty(meta["pos_numel"], dtype=torch.uint8, device=get_device_name())
+                self._bcast_recv(pos)
+                self._bcast_recv(val_u8)
             val = val_u8.view(val_dtype)
             spec_bytes = json.dumps(meta["spec"]).encode()
-            spec_t = torch.frombuffer(bytearray(spec_bytes), dtype=torch.uint8).to("cuda")
+            spec_t = torch.frombuffer(bytearray(spec_bytes), dtype=torch.uint8).to(get_device_name())
             named = [("__delta_spec__", spec_t), ("__values__", val)]
             if pos is not None:
                 named.insert(1, ("__positions__", pos))
@@ -457,7 +471,7 @@ class DeltaShardedCheckpointEngine(NCCLCheckpointEngine):
             pos_off += nnz * 4
             val_off += nnz
 
-        values_gpu = torch.cat(val_pieces) if val_pieces else torch.empty(0, dtype=self.rollout_dtype, device="cuda")
+        values_gpu = torch.cat(val_pieces) if val_pieces else torch.empty(0, dtype=self.rollout_dtype, device=get_device_name())
         positions_u8 = (
             torch.cat(idx_pieces).contiguous().view(torch.uint8)
             if idx_pieces
@@ -664,3 +678,46 @@ class DeltaShardedCheckpointEngine(NCCLCheckpointEngine):
             "checkpoint_engine/payload_mbytes": wire_bytes / (1 << 20),
             "checkpoint_engine/flushes": float(n_flushes),
         }
+
+
+class HCCLDeltaShardedCheckpointEngine(DeltaShardedCheckpointEngine):
+    """``delta_sharded`` on Ascend: same delta protocol, HCCL transport.
+
+    On NPU the base class resolves to HCCLCheckpointEngine (see the guarded imports), which already
+    provides the zmq PUB/SUB metadata channel, the StatelessProcessGroup rendezvous and the
+    rank0 -> rollout topology. This class only swaps the broadcast seam.
+    """
+
+    def prepare(self) -> MasterMetadata | None:
+        # Delegate to HCCLCheckpointEngine (the NPU base): the delta base class returns metadata
+        # without the HCCL rendezvous (dist_ip / dist_port) and skips the device buffer
+        # allocation that initializes this process NPU context before hcclCommInitRank.
+        return NCCLCheckpointEngine.prepare(self)
+
+    # the inherited comment below is kept for context
+    # initialize this process NPU context before hcclCommInitRank, and returns the same
+    # MasterMetadata (zmq + HCCL rendezvous) the delta receive path needs.
+
+    def finalize(self):
+        if self.rebuild_group and getattr(self, "rank", None) is not None:
+            if self.rank >= 0 and self.pyhccl is not None:
+                self.pyhccl.destroyComm(self.pyhccl.comm)
+                self.pyhccl = None
+            self.rank = None
+            self.world_size = None
+        torch.npu.empty_cache()
+
+    def _bcast_send(self, t: torch.Tensor) -> None:
+        # c10d tracks the stream for torch tensors, so no cupy staging; synchronize so the caller
+        # may free the buffer on return (mirrors HCCLCheckpointEngine).
+        self.pyhccl.broadcast(t, src=0)
+        torch.npu.synchronize()
+
+    def _bcast_recv(self, t: torch.Tensor) -> None:
+        self.pyhccl.broadcast(t, src=0)
+        torch.npu.synchronize()
+
+
+CheckpointEngineRegistry.register("delta_sharded")(
+    DeltaShardedCheckpointEngine if cp is not None else HCCLDeltaShardedCheckpointEngine
+)

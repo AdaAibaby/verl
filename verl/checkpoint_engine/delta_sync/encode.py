@@ -55,8 +55,8 @@ def checksum(positions: torch.Tensor, values: torch.Tensor) -> int:
     Uses ``torch.hash_tensor`` (XOR-reduce over uint64 bitcast); one reduction
     plus one ``.item()`` sync per argument.
     """
-    p = int(torch.hash_tensor(positions).item()) if positions.numel() else 0
-    v = int(torch.hash_tensor(values).item()) if values.numel() else 0
+    p = int(torch.hash_tensor(positions).cpu().view(torch.int64).item()) if positions.numel() else 0
+    v = int(torch.hash_tensor(values).cpu().view(torch.int64).item()) if values.numel() else 0
     return p ^ (v << 1)
 
 
