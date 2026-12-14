@@ -581,6 +581,12 @@ class PPOTrainer(ABC):
                     # and rank/step selection active until the update has completed.
                     self.on_step_end()
                     metrics.update(self._consume_sync_metrics())
+                    # Interval stats since the previous step's read; trajectories may still be
+                    # in flight. Custom agent loop managers only have to implement
+                    # generate_sequences.
+                    get_scheduler_metrics = getattr(self.agent_loop_manager, "get_interaction_scheduler_metrics", None)
+                    if get_scheduler_metrics is not None:
+                        metrics.update(get_scheduler_metrics())
                 finally:
                     self._stop_profiling()
 
