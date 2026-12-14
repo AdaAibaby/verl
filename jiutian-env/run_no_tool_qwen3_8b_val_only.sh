@@ -2,14 +2,14 @@
 
 set -euo pipefail
 
-cd /root/work/yexuemei/verl
+cd /root/work/sll/verl/verl
 
 PYTHON_BIN=/usr/local/python3.11.14/bin/python3
 export PATH=/usr/local/python3.11.14/bin:${PATH}
 
 source /usr/local/Ascend/cann-8.5.1/set_env.sh
 
-export PYTHONPATH="/root/work/yexuemei/verl:${PYTHONPATH:-}"
+export PYTHONPATH="/root/work/sll/verl/verl:${PYTHONPATH:-}"
 export VERL_PLATFORM=huawei
 export DEVICE=npu
 export VERL_USE_UV=0
@@ -21,11 +21,11 @@ export VERL_LOGGING_LEVEL=INFO
 # No E2B variables are required: this run deliberately disables tools and
 # multi-turn agent execution.
 MODEL_PATH=/root/work/models/Qwen3-8B
-TRAIN_FILE=/root/work/yexuemei/data/e2b-agent-gsm8k-full/train-full-fixed.parquet
-VAL_FILE=/root/work/yexuemei/data/e2b-agent-gsm8k-full/test-full-fixed.parquet
+TRAIN_FILE=/root/work/sll/data/e2b-agent-gsm8k-full/train-full-fixed.parquet
+VAL_FILE=/root/work/sll/data/e2b-agent-gsm8k-full/test-full-fixed.parquet
 
 RUN_ID="$(date +%Y%m%d-%H%M%S)"
-RUN_ROOT="/root/work/yexuemei/training-runs/no-tool-qwen3-8b-val-only-${RUN_ID}"
+RUN_ROOT="/root/work/sll/training-runs/no-tool-qwen3-8b-val-only-${RUN_ID}"
 
 mkdir -p \
   "${RUN_ROOT}/logs" \

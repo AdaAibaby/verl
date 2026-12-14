@@ -8,8 +8,8 @@ PYTHON_BIN=/usr/local/python3.11.14/bin/python3
 WHEEL_ROOT=/root/work/wheels
 WHEELHOUSE=/root/work/wheels/verl-wheelhouse
 MANIFEST="${WHEELHOUSE}/verl-runtime-packages.json"
-VERL_SOURCE="${VERL_SOURCE:-/root/work/yexuemei/verl}"
-BACKUP_ROOT=/root/work/yexuemei/environment-backups
+VERL_SOURCE="${VERL_SOURCE:-/root/work/sll/verl/verl}"
+BACKUP_ROOT=/root/work/sll/environment-backups
 
 echo "===== Environment ====="
 "${PYTHON_BIN}" --version

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-cd /root/work/yexuemei/verl
+cd /root/work/sll/verl/verl
 
 export PATH=/usr/local/python3.11.14/bin:${PATH}
 
