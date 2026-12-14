@@ -8,14 +8,14 @@
 
 set -euo pipefail
 
-cd /root/work/yexuemei/verl
+cd /root/work/sll/verl/verl
 
 PYTHON_BIN=/usr/local/python3.11.14/bin/python3
 export PATH=/usr/local/python3.11.14/bin:${PATH}
 
 source /usr/local/Ascend/cann-8.5.1/set_env.sh
 
-export PYTHONPATH="/root/work/yexuemei/verl:${PYTHONPATH:-}"
+export PYTHONPATH="/root/work/sll/verl/verl:${PYTHONPATH:-}"
 export VERL_PLATFORM=huawei
 export DEVICE=npu
 export VERL_USE_UV=0
@@ -38,13 +38,14 @@ export E2B_API_KEY=e2b_4291fc7c3dabdebbd3c0d12151d4e3762a55
 MODEL_PATH="${MODEL_PATH:-/root/work/models/Qwen3-8B}"
 TRAINER_SCRIPT="${TRAINER_SCRIPT:-examples/gspo_trainer/run_qwen3_8b_fsdp.sh}"
 
-TRAIN_FILE="${TRAIN_FILE:-/root/work/yexuemei/data/e2b-agent-gsm8k-full/train-full-fixed.parquet}"
-VAL_FILE="${VAL_FILE:-/root/work/yexuemei/data/e2b-agent-gsm8k-full/test-full-fixed.parquet}"
-TOOL_CONFIG="${TOOL_CONFIG:-/root/work/yexuemei/verl/examples/e2b_agent/tool_config.yaml}"
+TRAIN_FILE="${TRAIN_FILE:-/root/work/sll/data/e2b-agent-gsm8k-full/train-full-fixed.parquet}"
+VAL_FILE="${VAL_FILE:-/root/work/sll/data/e2b-agent-gsm8k-full/test-full-fixed.parquet}"
+TOOL_CONFIG="${TOOL_CONFIG:-/root/work/sll/verl/verl/examples/e2b_agent/tool_config.yaml}"
 
 # A/B experiment configuration.
 POLICIES="${POLICIES:-static_lane bubble_fill}"
 TARGET_STEPS="${TARGET_STEPS:-2}"
+LOSS_MODE="${LOSS_MODE:-vanilla}"
 
 TRAIN_BATCH_SIZE="${TRAIN_BATCH_SIZE:-16}"
 PPO_MINI_BATCH_SIZE="${PPO_MINI_BATCH_SIZE:-${TRAIN_BATCH_SIZE}}"
@@ -77,7 +78,7 @@ RAYSTART_SCRIPT="${RAYSTART_SCRIPT:-/root/work/raystart.py}"
 RAY_HEAD_ADDRESS="${RAY_HEAD_ADDRESS:-127.0.0.1:6379}"
 RAY_CLUSTER_TIMEOUT="${RAY_CLUSTER_TIMEOUT:-1200}"
 
-EXPERIMENT_ROOT="${EXPERIMENT_ROOT:-/root/work/yexuemei/experiments}"
+EXPERIMENT_ROOT="${EXPERIMENT_ROOT:-/root/work/sll/exp}"
 AUTO_RUN_ID_SCRIPT="${AUTO_RUN_ID_SCRIPT:-${EXPERIMENT_ROOT}/auto_run_id.py}"
 RUN_ID_PREFIX="${RUN_ID_PREFIX:-e2bsched}"
 
@@ -103,8 +104,8 @@ echo "Resolved RUN_ID=${RUN_ID}"
 echo "AB_ROOT=${AB_ROOT}"
 
 echo "===== Install runtime dependencies ====="
-bash /root/work/yexuemei/verl/jiutian-env/install-verl-runtim.sh
-bash /root/work/yexuemei/verl/jiutian-env/install_e2b_matplotlib_offline.sh
+bash /root/work/sll/verl/verl/jiutian-env/install-verl-runtim.sh
+bash /root/work/sll/verl/verl/jiutian-env/install_e2b_matplotlib_offline.sh
 
 mkdir -p "${AB_ROOT}/logs"
 
@@ -345,6 +346,7 @@ for POLICY in ${POLICIES}; do
       actor_rollout_ref.rollout.agent.default_agent_loop=tool_agent \
       actor_rollout_ref.rollout.agent.num_workers="${AGENT_NUM_WORKERS}" \
       actor_rollout_ref.rollout.interaction_scheduler.policy="${POLICY}" \
+      actor_rollout_ref.actor.policy_loss.loss_mode="${LOSS_MODE}" \
       actor_rollout_ref.rollout.interaction_scheduler.max_resident_trajectories="${MAX_RESIDENT_TRAJECTORIES}" \
       actor_rollout_ref.rollout.interaction_scheduler.max_generation_concurrency="${MAX_GENERATION_CONCURRENCY}" \
       actor_rollout_ref.rollout.interaction_scheduler.max_tool_concurrency="${MAX_TOOL_CONCURRENCY}" \

@@ -2,14 +2,14 @@
 
 set -euo pipefail
 
-cd /root/work/yexuemei/verl
+cd /root/work/sll/verl/verl
 
 PYTHON_BIN=/usr/local/python3.11.14/bin/python3
 export PATH=/usr/local/python3.11.14/bin:${PATH}
 
 source /usr/local/Ascend/cann-8.5.1/set_env.sh
 
-export PYTHONPATH="/root/work/yexuemei/verl:${PYTHONPATH:-}"
+export PYTHONPATH="/root/work/sll/verl/verl:${PYTHONPATH:-}"
 export VERL_PLATFORM=huawei
 export DEVICE=npu
 export VERL_USE_UV=0
@@ -26,9 +26,9 @@ export E2B_API_KEY=e2b_4291fc7c3dabdebbd3c0d12151d4e3762a55
 : "${E2B_API_KEY:?请先通过九天 Secret 或 export E2B_API_KEY=... 设置密钥}"
 
 MODEL_PATH=/root/work/models/Qwen3-8B
-TRAIN_FILE=/root/work/yexuemei/data/e2b-agent-gsm8k-full/train-full-fixed.parquet
-VAL_FILE=/root/work/yexuemei/data/e2b-agent-gsm8k-full/test-full-fixed.parquet
-TOOL_CONFIG=/root/work/yexuemei/verl/examples/e2b_agent/tool_config.yaml
+TRAIN_FILE=/root/work/sll/data/e2b-agent-gsm8k-full/train-full-fixed.parquet
+VAL_FILE=/root/work/sll/data/e2b-agent-gsm8k-full/test-full-fixed.parquet
+TOOL_CONFIG=/root/work/sll/verl/verl/examples/e2b_agent/tool_config.yaml
 
 TARGET_STEPS="${TARGET_STEPS:-50}"
 VALIDATION_FREQ="${VALIDATION_FREQ:-10}"
@@ -36,7 +36,7 @@ SAVE_FREQ="${SAVE_FREQ:-10}"
 AGENT_NUM_WORKERS="${AGENT_NUM_WORKERS:-30}"
 
 RUN_ID="$(date +%Y%m%d-%H%M%S)"
-RUN_ROOT="/root/work/yexuemei/training-runs/e2b-gspo-8b-${TARGET_STEPS}steps-${RUN_ID}"
+RUN_ROOT="/root/work/sll/training-runs/e2b-gspo-8b-${TARGET_STEPS}steps-${RUN_ID}"
 RUN_START_EPOCH="$(date +%s)"
 export RUN_ROOT TARGET_STEPS RUN_START_EPOCH
 

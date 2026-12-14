@@ -4,7 +4,7 @@
 set -euo pipefail
 
 PYTHON_BIN=${PYTHON_BIN:-/usr/local/python3.11.14/bin/python3}
-VERL_ROOT=${VERL_ROOT:-/root/work/yexuemei/verl}
+VERL_ROOT=${VERL_ROOT:-/root/work/sll/verl/verl}
 E2B_WHEEL_DIR=${E2B_WHEEL_DIR:-/root/work/wheels/e2b-2.50.0-cp311-aarch64}
 E2B_SDK_VERSION=${E2B_SDK_VERSION:-2.50.0}
 TOOL_CONFIG_PATH=${TOOL_CONFIG_PATH:-${VERL_ROOT}/examples/e2b_agent/tool_config.yaml}

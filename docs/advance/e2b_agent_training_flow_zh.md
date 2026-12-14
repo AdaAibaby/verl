@@ -3,7 +3,7 @@
 本文说明以下启动方式在 verl V1 trainer 中的实际代码流转：
 
 ```bash
-TOOL_CONFIG=/root/work/yexuemei/verl/examples/e2b_agent/tool_config.yaml
+TOOL_CONFIG=/root/work/sll/verl/verl/examples/e2b_agent/tool_config.yaml
 
 bash examples/gspo_trainer/run_qwen3_8b_fsdp.sh \
   data.train_files="${TRAIN_FILE}" \

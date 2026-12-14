@@ -5,14 +5,14 @@ set -euo pipefail
 # This script submits training to an already-running 4-node Ray cluster.
 # Run it once, on the Ray head node only. It never starts or stops Ray.
 
-cd /root/work/yexuemei/verl
+cd /root/work/sll/verl/verl
 
 PYTHON_BIN=/usr/local/python3.11.14/bin/python3
 export PATH=/usr/local/python3.11.14/bin:${PATH}
 
 source /usr/local/Ascend/cann-8.5.1/set_env.sh
 
-export PYTHONPATH="/root/work/yexuemei/verl:${PYTHONPATH:-}"
+export PYTHONPATH="/root/work/sll/verl/verl:${PYTHONPATH:-}"
 export VERL_PLATFORM=huawei
 export DEVICE=npu
 export VERL_USE_UV=0
@@ -34,9 +34,9 @@ export E2B_API_KEY="${E2B_API_KEY:-e2b_4291fc7c3dabdebbd3c0d12151d4e3762a55}"
 
 MODEL_PATH=/root/work/models/Qwen3-32B
 TRAINER_SCRIPT=examples/ascend_extras/gspo_trainer/run_qwen3_32b_fsdp.sh
-TRAIN_FILE=/root/work/yexuemei/data/e2b-agent-gsm8k-full/train-full-fixed.parquet
-VAL_FILE=/root/work/yexuemei/data/e2b-agent-gsm8k-full/test-full-fixed.parquet
-TOOL_CONFIG=/root/work/yexuemei/verl/examples/e2b_agent/tool_config.yaml
+TRAIN_FILE=/root/work/sll/data/e2b-agent-gsm8k-full/train-full-fixed.parquet
+VAL_FILE=/root/work/sll/data/e2b-agent-gsm8k-full/test-full-fixed.parquet
+TOOL_CONFIG=/root/work/sll/verl/verl/examples/e2b_agent/tool_config.yaml
 
 TARGET_STEPS="${TARGET_STEPS:-100}"
 VALIDATION_FREQ="${VALIDATION_FREQ:-20}"
@@ -59,7 +59,7 @@ RAY_ADDRESS="${RAY_ADDRESS:-127.0.0.1:6379}"
 RAY_CLUSTER_TIMEOUT="${RAY_CLUSTER_TIMEOUT:-120}"
 export RAY_ADDRESS TRAIN_NNODES NPU_PER_NODE RAY_CLUSTER_TIMEOUT
 
-EXPERIMENT_ROOT="${EXPERIMENT_ROOT:-/root/work/yexuemei/experiments}"
+EXPERIMENT_ROOT="${EXPERIMENT_ROOT:-/root/work/sll/exp}"
 RUN_ID="${RUN_ID:-e2b32b-manual-$(date +%Y%m%d-%H%M%S)}"
 RUN_ROOT="${EXPERIMENT_ROOT}/e2b-gspo-32b-${TARGET_STEPS}steps-${RUN_ID}"
 TENSORBOARD_DIR="${RUN_ROOT}/tensorboard"
