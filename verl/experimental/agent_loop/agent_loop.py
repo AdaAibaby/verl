@@ -712,8 +712,12 @@ class AgentLoopWorker:
                 tools=ToolListWrap(self.tools),
                 interaction_scheduler=self.interaction_scheduler,
             )
+            # [L3] inject grouping ids so concrete agent loop can encode them into request_id
+            kwargs["_l3_gid"] = int(trajectory.get("sample_index", 0))
+            kwargs["_l3_rk"] = int(trajectory.get("rollout_n", 0))
             async with self.interaction_scheduler.trajectory_scope():
                 output: AgentLoopOutput = await agent_loop.run(sampling_params, **kwargs)
+            kwargs.pop("_l3_gid", None); kwargs.pop("_l3_rk", None)
             return await self._agent_loop_postprocess(output, trajectory["validate"], **kwargs)
 
     async def get_interaction_scheduler_metrics(self) -> dict[str, float]:

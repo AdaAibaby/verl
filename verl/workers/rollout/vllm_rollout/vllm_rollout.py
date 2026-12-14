@@ -214,8 +214,12 @@ class ServerAdapter(BaseRollout):
         **kwargs,
     ):
         """Update model weights via CUDA IPC (fallback to shared memory if IPC not supported) to inference workers."""
+        if wire_format == "delta_flush":
+            from verl.workers.rollout.vllm_rollout.delta_inplace import update_weights_delta
+
+            return await update_weights_delta(self, weights, global_steps=global_steps, **kwargs)
         assert wire_format == "named_tensors", (
-            f"vLLM rollout only consumes full named tensors; got wire_format={wire_format!r}"
+            f"vLLM rollout consumes full named tensors or delta flushes; got wire_format={wire_format!r}"
         )
         start_time = time.time()
 

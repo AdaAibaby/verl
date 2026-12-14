@@ -575,8 +575,22 @@ class vLLMHttpServer:
         sampling_params["logprobs"] = 0 if sampling_params.pop("logprobs", False) else None
         sampling_params.setdefault("repetition_penalty", self.config.get("repetition_penalty", 1.0))
         sampling_params.setdefault("ignore_eos", self.config.get("ignore_eos", False))
-        # Inject per-request seed for deterministic sampling when full_determinism is enabled.
-        if self.config.full_determinism:
+        # [L3] sampling-collapse ablation: COLLAPSE_MODE in {off,indep,collapse,fix}
+        import os as _os, re as _re, random as _rnd
+        _mode = _os.environ.get("COLLAPSE_MODE", "off")
+        if _mode != "off":
+            _base = self.replica_rank + self.config.seed
+            _m = _re.match(r"grp(\d+)-r(\d+)-", request_id or "")
+            _gid = int(_m.group(1)) if _m else 0
+            _rk = int(_m.group(2)) if _m else 0
+            if _mode == "collapse":
+                _seed = _base + _gid * 100003
+            elif _mode == "fix":
+                _seed = _base + _gid * 100003 + _rk
+            else:
+                _seed = _rnd.randint(0, 2**31 - 1)
+            sampling_params["seed"] = _seed
+        elif self.config.full_determinism:
             sampling_params.setdefault("seed", self.replica_rank + self.config.seed)
 
         if kv_transfer_params is not None:

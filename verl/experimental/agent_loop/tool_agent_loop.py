@@ -134,7 +134,14 @@ class ToolAgentLoop(AgentLoopBase):
         mm_processor_kwargs = self._get_mm_processor_kwargs(audios)
 
         metrics = {}
-        request_id = uuid4().hex
+        import os as _os
+        from uuid import uuid4 as _uuid4
+        if _os.environ.get("COLLAPSE_MODE", "off") != "off":
+            _gid = int(kwargs.get("_l3_gid", 0)); _rk = int(kwargs.get("_l3_rk", 0))
+            request_id = f"grp{_gid}-r{_rk}-{_uuid4().hex[:8]}"
+        else:
+            request_id = uuid4().hex
+        kwargs.pop("_l3_gid", None); kwargs.pop("_l3_rk", None)
         tools_kwargs = kwargs.get("tools_kwargs", {})
 
         agent_data = AgentData(

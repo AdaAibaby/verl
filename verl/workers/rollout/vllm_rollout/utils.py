@@ -310,6 +310,17 @@ class vLLMColocateWorkerExtension:
             for model, model_config in self._iter_all_models_with_config():
                 process_weights_after_loading(model, model_config, self.device)
 
+    # ---- delta_sharded receive path (vLLM rollout); the code lives in delta_inplace.py ----
+    def build_delta_map(self, model_dir: str, verify: str = "sample") -> dict:
+        from verl.workers.rollout.vllm_rollout import delta_inplace
+
+        return delta_inplace.worker_build_map(self, model_dir, verify)
+
+    def update_weights_from_ipc_delta(self, use_shm: bool = False) -> dict:
+        from verl.workers.rollout.vllm_rollout import delta_inplace
+
+        return delta_inplace.worker_update_weights(self, use_shm)
+
     def _apply_buffer_updates_all_models(self, buffer_updates, main_named_buffers):
         """Apply buffer updates to the main model and any synced MTP drafter.
 

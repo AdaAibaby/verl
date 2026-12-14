@@ -126,6 +126,12 @@ class BucketedWeightSender:
                 # weight = weight.to(dtype, non_blocking=True)
 
                 # fill the tensor bucket
+                # Bucket offsets must be aligned to the tensor element size: the receiver views
+                # self.buffer[offset:...] as the tensor dtype. Uniform-dtype syncs are aligned by
+                # construction, but the delta wire mixes int32 positions with 2-byte values, so pad.
+                pad = -offset % weight.element_size()
+                if pad:
+                    offset += pad
                 if offset + weight.nbytes > self.bucket_size and len(bucket_meta) > 0:
                     get_torch_device().synchronize()
                     self.socket.send_pyobj({"bucket_meta": bucket_meta, "is_last": False})
