@@ -86,7 +86,26 @@ export DATA_SEED="${DATA_SEED:-1}"
 export ENABLE_TOOLS="${ENABLE_TOOLS:-1}"
 # ------------------------------------------------------------------------
 VALIDATION_FREQ="${VALIDATION_FREQ:-10}"
-SAVE_FREQ="${SAVE_FREQ:-15}"
+# No checkpoints. Not a preference: one Qwen3-32B checkpoint with optimizer
+# state measures 367 GiB on this cluster, and /root/work has 1.1 TiB free at
+# 98% used. Two groups x two saves would overrun the volume, and a volume that
+# fills mid-run fails the job inside the checkpoint write, which is worse than
+# having no checkpoint at all.
+#
+# What this costs: a crash restarts from step 0, and the exact per-sync update
+# density (density_between_checkpoints in verl/utils/update_density.py) needs
+# two adjacent checkpoints, i.e. 734 GiB, which is equally unavailable. The
+# online probe (VERL_UPDATE_DENSITY=1) is the only route to that number until
+# the volume frees up.
+#
+# What it does not cost: anything in the training math. save_freq only controls
+# writing to disk; gradients, data order and every logged metric are identical
+# either way.
+#
+# Rollouts are still dumped every step -- ray_trainer calls _log_rollout_data
+# unconditionally whenever trainer.rollout_data_dir is set -- and those are what
+# the offline group-collapse decomposition reads.
+SAVE_FREQ="${SAVE_FREQ:--1}"
 AGENT_NUM_WORKERS="${AGENT_NUM_WORKERS:-30}"
 
 TRAIN_NNODES=1
