@@ -426,6 +426,73 @@ class RolloutMoELoadBalanceMetricsAccumulator:
         return metrics
 
 
+def compute_group_diversity_metrics(batch: DataProto) -> dict[str, Any]:
+    """Quantify how much usable advantage signal each rollout group still carries.
+
+    GRPO-family advantages are group-relative: every trajectory in a group is
+    scored against that group's own mean. A group whose rewards are all equal
+    therefore contributes exactly zero gradient, no matter how many trajectories
+    it holds. The same is true of the group-relative length/turn penalties and of
+    any mixture weighting derived from group spread.
+
+    These counters make that collapse observable per step instead of having to be
+    reconstructed offline:
+      - ``group/zero_variance_frac``: fraction of groups with zero reward spread
+        (all-correct or all-wrong). These groups cost rollout compute and yield
+        no learning signal.
+      - ``group/all_correct_frac`` / ``group/all_wrong_frac``: the two ways a
+        group degenerates, split out because they call for opposite fixes
+        (harder tasks vs. easier tasks or a reward-shaping bug).
+      - ``group/reward_std/mean``: mean within-group reward standard deviation,
+        the continuous version of the same quantity.
+      - ``group/size/min``: smallest surviving group. Trajectories dropped for
+        infrastructure reasons shrink groups, which shifts the baseline the
+        remaining trajectories are scored against.
+
+    Returns an empty dict when the batch carries no ``uid`` grouping.
+    """
+    uids = batch.non_tensor_batch.get("uid")
+    if uids is None:
+        return {}
+
+    scores = batch.batch["token_level_rewards"].sum(-1)
+
+    id2scores = defaultdict(list)
+    for i, uid in enumerate(uids):
+        id2scores[uid].append(scores[i])
+
+    stds = []
+    sizes = []
+    zero_variance = 0
+    all_correct = 0
+    all_wrong = 0
+    for group in id2scores.values():
+        sizes.append(len(group))
+        group_tensor = torch.stack(group)
+        # A singleton group has no within-group spread by construction; count it
+        # as collapsed, since it carries no group-relative signal either.
+        std = torch.std(group_tensor) if len(group) > 1 else torch.tensor(0.0)
+        stds.append(std)
+        if std.item() == 0.0:
+            zero_variance += 1
+            if group_tensor[0].item() > 0:
+                all_correct += 1
+            else:
+                all_wrong += 1
+
+    num_groups = len(id2scores)
+
+    return {
+        "group/num_groups": num_groups,
+        "group/zero_variance_frac": zero_variance / num_groups,
+        "group/all_correct_frac": all_correct / num_groups,
+        "group/all_wrong_frac": all_wrong / num_groups,
+        "group/reward_std/mean": torch.mean(torch.stack(stds)).detach().item(),
+        "group/size/mean": sum(sizes) / num_groups,
+        "group/size/min": min(sizes),
+    }
+
+
 def compute_data_metrics(batch: DataProto, use_critic: bool = True) -> dict[str, Any]:
     """
     Computes various metrics from a batch of data for PPO training.

@@ -50,6 +50,12 @@ ROLLOUT_GPU_MEM_UTIL=${ROLLOUT_GPU_MEM_UTIL:-0.7}
 
 CLIP_RATIO_LOW=${CLIP_RATIO_LOW:-3e-4}
 CLIP_RATIO_HIGH=${CLIP_RATIO_HIGH:-4e-4}
+# Defaults keep the verified GSPO recipe. CISPO needs its own clip semantics
+# (see examples/cispo_trainer/README.md), so these are overridable per arm.
+LOSS_MODE=${LOSS_MODE:-gspo}
+LOSS_AGG_MODE=${LOSS_AGG_MODE:-seq-mean-token-mean}
+# Pin the data order so the A/B arms see identical batches.
+DATA_SEED=${DATA_SEED:-1}
 ACTOR_LR=${ACTOR_LR:-1e-6}
 
 TOTAL_EPOCHS=${TOTAL_EPOCHS:-10}
@@ -70,6 +76,7 @@ DATA=(
     data.max_prompt_length=${MAX_PROMPT_LENGTH}
     data.max_response_length=${MAX_RESPONSE_LENGTH}
     data.truncation='left'
+    data.seed=${DATA_SEED}
 )
 
 MODEL=(
@@ -81,8 +88,8 @@ MODEL=(
 ACTOR=(
     actor_rollout_ref.actor.strategy=fsdp2
     actor_rollout_ref.actor.use_torch_compile=False
-    actor_rollout_ref.actor.policy_loss.loss_mode=gspo
-    actor_rollout_ref.actor.loss_agg_mode=seq-mean-token-mean
+    actor_rollout_ref.actor.policy_loss.loss_mode=${LOSS_MODE}
+    actor_rollout_ref.actor.loss_agg_mode=${LOSS_AGG_MODE}
     actor_rollout_ref.actor.clip_ratio_low=${CLIP_RATIO_LOW}
     actor_rollout_ref.actor.clip_ratio_high=${CLIP_RATIO_HIGH}
     actor_rollout_ref.actor.clip_ratio_c=10.0
