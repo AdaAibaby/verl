@@ -122,6 +122,26 @@ MAX_MODEL_LEN=3072
 
 CLUSTER_RANK="${RANK:-0}"
 RAYSTART_SCRIPT="${RAYSTART_SCRIPT:-/root/work/raystart.py}"
+
+# Single node needs two things set up front, otherwise raystart.py never brings
+# the head up and the cluster wait spins until it times out.
+#
+# raystart.py takes its node list from the platform's VC_*_HOSTS variables and
+# falls back to WORLD_SIZE, computing total_nodes = WORLD_SIZE - 1 (it assumes
+# rank 0 is the head and the rest are workers). A dev environment is one
+# instance, so WORLD_SIZE=1 gives total_nodes=0 and it exits with
+# "Invalid total nodes: 0. WORLD_SIZE must be > 1". Naming this host as the
+# whole node list is what the 8B single-node runs did; see the launch recipe in
+# loss_ab/README.md.
+#
+# RAY_HEAD_ADDRESS must also point at MASTER_ADDR rather than the 127.0.0.1
+# default, since that is the address raystart.py binds the head to.
+if [ "${TRAIN_NNODES:-1}" = "1" ]; then
+  if ! env | grep -q "^VC_MASTER_.*_HOSTS="; then
+    export VC_MASTER_X_HOSTS="${MASTER_ADDR}"
+  fi
+  RAY_HEAD_ADDRESS="${RAY_HEAD_ADDRESS:-${MASTER_ADDR}:6379}"
+fi
 RAY_HEAD_ADDRESS="${RAY_HEAD_ADDRESS:-127.0.0.1:6379}"
 RAY_CLUSTER_TIMEOUT="${RAY_CLUSTER_TIMEOUT:-1200}"
 
