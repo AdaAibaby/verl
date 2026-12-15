@@ -25,6 +25,7 @@ from tensordict import TensorDict
 
 from verl.utils.device import get_device_name, get_vendor
 from verl.utils.tensordict_utils import maybe_fix_3d_position_ids
+from verl.utils.update_density import UpdateDensityProbe
 
 
 class BaseEngine:
@@ -123,13 +124,51 @@ class BaseEngine:
         """
         maybe_fix_3d_position_ids(data)
 
+        probe = self._update_density_probe()
+        if probe is not None:
+            probe.snapshot(self._density_named_parameters())
+
         self.optimizer_zero_grad()
         outputs = self.forward_backward_batch(data, loss_function, forward_only=False)
         grad_norm = self.optimizer_step()
         if self.is_mp_src_rank_with_outputs():
             assert "grad_norm" not in outputs["metrics"]
             outputs["metrics"]["grad_norm"] = grad_norm
+            if probe is not None:
+                # Density of THIS optimizer step. A training step runs several
+                # mini-batch updates before the next weight sync, so the
+                # per-sync density is at least this; see update_density.py.
+                outputs["metrics"].update(probe.measure(self._density_named_parameters()))
+        elif probe is not None:
+            # Keep the snapshot rolling on non-reporting ranks so a later rank
+            # swap does not compare against a stale baseline.
+            probe.measure(self._density_named_parameters())
         return outputs
+
+    def _update_density_probe(self) -> Optional[UpdateDensityProbe]:
+        """Lazily build the probe. Off unless VERL_UPDATE_DENSITY=1.
+
+        Gated by an environment variable rather than config so it can be turned
+        on for a measurement run without touching any recipe.
+        """
+        if os.environ.get("VERL_UPDATE_DENSITY", "0") != "1":
+            return None
+        if getattr(self, "_density_probe", None) is None:
+            self._density_probe = UpdateDensityProbe(
+                sample_per_tensor=int(os.environ.get("VERL_UPDATE_DENSITY_SAMPLE", 1 << 16)),
+            )
+        return self._density_probe
+
+    def _density_named_parameters(self):
+        """Named parameters of whatever this engine is training.
+
+        Sharded engines expose a local shard, which is the right scope: verl's
+        delta sender diffs its own shard too.
+        """
+        module = getattr(self, "module", None)
+        if module is None:
+            return []
+        return module.named_parameters()
 
     def infer_batch(self, data: TensorDict, loss_function: Optional[Callable] = None) -> Any:
         """
