@@ -123,26 +123,19 @@ MAX_MODEL_LEN=3072
 CLUSTER_RANK="${RANK:-0}"
 RAYSTART_SCRIPT="${RAYSTART_SCRIPT:-/root/work/raystart.py}"
 
-# Single node needs two things set up front, otherwise raystart.py never brings
-# the head up and the cluster wait spins until it times out.
+# On a single node Ray is started locally instead of through raystart.py, which
+# only supports the multi-node case: it computes total_nodes = WORLD_SIZE - 1,
+# assuming rank 0 is the head and the rest are workers, so a one-instance
+# environment (WORLD_SIZE=1) yields 0 and it exits with
+# "Invalid total nodes: 0. WORLD_SIZE must be > 1" without ever starting a head.
+# run32b_sll.sh declared TRAIN_NNODES=1 but still routed Ray through
+# raystart.py, so that path had never actually run; the delivery run was four
+# nodes and never reached it.
 #
-# raystart.py takes its node list from the platform's VC_*_HOSTS variables and
-# falls back to WORLD_SIZE, computing total_nodes = WORLD_SIZE - 1 (it assumes
-# rank 0 is the head and the rest are workers). A dev environment is one
-# instance, so WORLD_SIZE=1 gives total_nodes=0 and it exits with
-# "Invalid total nodes: 0. WORLD_SIZE must be > 1". Naming this host as the
-# whole node list is what the 8B single-node runs did; see the launch recipe in
-# loss_ab/README.md.
-#
-# RAY_HEAD_ADDRESS must also point at MASTER_ADDR rather than the 127.0.0.1
-# default, since that is the address raystart.py binds the head to.
-if [ "${TRAIN_NNODES:-1}" = "1" ]; then
-  if ! env | grep -q "^VC_MASTER_.*_HOSTS="; then
-    export VC_MASTER_X_HOSTS="${MASTER_ADDR}"
-  fi
-  RAY_HEAD_ADDRESS="${RAY_HEAD_ADDRESS:-${MASTER_ADDR}:6379}"
-fi
+# Verified on this cluster: a plain `ray start --head` reports 0.0/8.0 NPU, so
+# Ray auto-detects the Ascend devices and no --resources override is needed.
 RAY_HEAD_ADDRESS="${RAY_HEAD_ADDRESS:-127.0.0.1:6379}"
+RAY_LOCAL_TEMP_DIR="${RAY_LOCAL_TEMP_DIR:-/tmp/ray_local_rank${RANK:-0}}"
 RAY_CLUSTER_TIMEOUT="${RAY_CLUSTER_TIMEOUT:-1200}"
 
 EXPERIMENT_ROOT="${EXPERIMENT_ROOT:-/root/work/sll/exp}"
@@ -201,11 +194,26 @@ fi
 
 echo "===== Start Ray node ====="
 echo "RANK=${CLUSTER_RANK} TRAIN_NNODES=${TRAIN_NNODES} NPU_PER_NODE=${NPU_PER_NODE}"
-test -f "${RAYSTART_SCRIPT}"
-
-RAYSTART_LOG="${RUN_ROOT}/logs/raystart-${CLUSTER_RANK}.launcher.log"
-setsid -f "${PYTHON_BIN}" "${RAYSTART_SCRIPT}" > "${RAYSTART_LOG}" 2>&1
-echo "RAYSTART_LOG=${RAYSTART_LOG}"
+if [ "${TRAIN_NNODES}" = "1" ]; then
+  # Local head. Reuse an already-running cluster rather than failing, so a
+  # retry after a mid-run crash does not need a manual `ray stop` first.
+  if ray status --address "${RAY_HEAD_ADDRESS}" > /dev/null 2>&1; then
+    echo "Reusing the Ray cluster already listening on ${RAY_HEAD_ADDRESS}"
+  else
+    RAY_HEAD_LOG="${RUN_ROOT}/logs/ray-head.log"
+    echo "RAY_HEAD_LOG=${RAY_HEAD_LOG}"
+    ray start --head \
+      --port="${RAY_HEAD_ADDRESS##*:}" \
+      --temp-dir="${RAY_LOCAL_TEMP_DIR}" \
+      --dashboard-host=0.0.0.0 \
+      > "${RAY_HEAD_LOG}" 2>&1
+  fi
+else
+  test -f "${RAYSTART_SCRIPT}"
+  RAYSTART_LOG="${RUN_ROOT}/logs/raystart-${CLUSTER_RANK}.launcher.log"
+  setsid -f "${PYTHON_BIN}" "${RAYSTART_SCRIPT}" > "${RAYSTART_LOG}" 2>&1
+  echo "RAYSTART_LOG=${RAYSTART_LOG}"
+fi
 
 if [ "${CLUSTER_RANK}" != "0" ]; then
   echo "Worker rank ${CLUSTER_RANK} waiting for ${CLUSTER_RESULT_FILE}"
@@ -219,7 +227,7 @@ fi
 
 export RAY_ADDRESS="${RAY_HEAD_ADDRESS}"
 
-echo "===== Wait for 4-node Ray cluster ====="
+echo "===== Wait for ${TRAIN_NNODES}-node Ray cluster ====="
 "${PYTHON_BIN}" - <<'PY' 2>&1 | tee "${RUN_ROOT}/logs/ray-cluster-check.log"
 import os
 import time
