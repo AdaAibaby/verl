@@ -57,7 +57,9 @@ export E2B_API_URL="${E2B_API_URL:-https://dev-e2b.xiaobei.top}"
 export E2B_DOMAIN="${E2B_DOMAIN:-dev-e2b.xiaobei.top}"
 export E2B_PROXY="${E2B_PROXY:-http://10.202.9.50:3928}"
 export E2B_API_KEY="${E2B_API_KEY:-e2b_4291fc7c3dabdebbd3c0d12151d4e3762a55}"
-: "${E2B_API_KEY:?请通过九天 Secret 或 export E2B_API_KEY=... 设置密钥}"
+if [ "${ENABLE_TOOLS:-1}" != "0" ]; then
+  : "${E2B_API_KEY:?请通过九天 Secret 或 export E2B_API_KEY=... 设置密钥}"
+fi
 
 MODEL_PATH=/root/work/models/Qwen3-32B
 TRAINER_SCRIPT=examples/ascend_extras/gspo_trainer/run_qwen3_32b_fsdp.sh
@@ -73,6 +75,15 @@ export LOSS_AGG_MODE="${LOSS_AGG_MODE:-seq-mean-token-mean}"
 export CLIP_RATIO_LOW="${CLIP_RATIO_LOW:-3e-4}"
 export CLIP_RATIO_HIGH="${CLIP_RATIO_HIGH:-4e-4}"
 export DATA_SEED="${DATA_SEED:-1}"
+# ENABLE_TOOLS=0 runs the same recipe with the python tool switched off:
+#   - no E2B dependency at all (no preflight, no sandbox)
+#   - single_turn_agent instead of tool_agent, multi_turn disabled
+# That group is the floor for the GPU-bubble decomposition: subtracting its
+# per-step time from the agentic group of the same recipe isolates how much
+# of a step is spent waiting on tool calls. It also gives a same-config
+# GSM8K accuracy baseline, which the single 95.30% figure from the
+# 2026-11-26 delivery run cannot serve as on its own.
+export ENABLE_TOOLS="${ENABLE_TOOLS:-1}"
 # ------------------------------------------------------------------------
 VALIDATION_FREQ="${VALIDATION_FREQ:-10}"
 SAVE_FREQ="${SAVE_FREQ:-15}"
@@ -107,7 +118,8 @@ if [ -z "${RUN_ID:-}" ]; then
 fi
 export RUN_ID
 
-RUN_ROOT="${EXPERIMENT_ROOT}/e2b-${LOSS_MODE}-32b-1node-${TARGET_STEPS}steps-${RUN_ID}"
+if [ "${ENABLE_TOOLS}" != "0" ]; then TOOL_TAG=tool; else TOOL_TAG=notool; fi
+RUN_ROOT="${EXPERIMENT_ROOT}/e2b-${LOSS_MODE}-${TOOL_TAG}-32b-1node-${TARGET_STEPS}steps-${RUN_ID}"
 TENSORBOARD_DIR="${RUN_ROOT}/tensorboard"
 CLUSTER_RESULT_FILE="${RUN_ROOT}/cluster-result.env"
 
@@ -231,20 +243,48 @@ test -f "${MODEL_PATH}/config.json"
 test -f "${TRAINER_SCRIPT}"
 test -f "${TRAIN_FILE}"
 test -f "${VAL_FILE}"
-test -f "${TOOL_CONFIG}"
+if [ "${ENABLE_TOOLS}" != "0" ]; then test -f "${TOOL_CONFIG}"; fi
 
 echo "===== Arm definition ====="
 echo "LOSS_MODE=${LOSS_MODE} LOSS_AGG_MODE=${LOSS_AGG_MODE}"
 echo "CLIP_RATIO_LOW=${CLIP_RATIO_LOW} CLIP_RATIO_HIGH=${CLIP_RATIO_HIGH}"
 echo "DATA_SEED=${DATA_SEED} TARGET_STEPS=${TARGET_STEPS}"
 echo "NODES=${TRAIN_NNODES} NPU_PER_NODE=${NPU_PER_NODE} BATCH=${TRAIN_BATCH_SIZE} ROLLOUT_N=${ROLLOUT_N}"
+echo "ENABLE_TOOLS=${ENABLE_TOOLS}"
 
-echo "===== E2B preflight ====="
-"${PYTHON_BIN}" -m verl.tools.e2b_preflight \
-  --tool-config "${TOOL_CONFIG}" \
-  2>&1 | tee "${RUN_ROOT}/logs/e2b-preflight.log"
+if [ "${ENABLE_TOOLS}" != "0" ]; then
+  echo "===== E2B preflight ====="
+  "${PYTHON_BIN}" -m verl.tools.e2b_preflight \
+    --tool-config "${TOOL_CONFIG}" \
+    2>&1 | tee "${RUN_ROOT}/logs/e2b-preflight.log"
+else
+  echo "===== E2B preflight skipped (ENABLE_TOOLS=0) ====="
+fi
 
-echo "===== Start Qwen3-32B Agentic ${LOSS_MODE} training ====="
+if [ "${ENABLE_TOOLS}" != "0" ]; then
+  TOOL_ARGS=(
+    actor_rollout_ref.rollout.multi_turn.enable=True
+    actor_rollout_ref.rollout.multi_turn.format=hermes
+    actor_rollout_ref.rollout.multi_turn.tool_config_path="${TOOL_CONFIG}"
+    actor_rollout_ref.rollout.multi_turn.max_parallel_calls=1
+    actor_rollout_ref.rollout.multi_turn.max_assistant_turns=2
+    actor_rollout_ref.rollout.multi_turn.max_tool_response_length=2048
+    actor_rollout_ref.rollout.agent.default_agent_loop=tool_agent
+    actor_rollout_ref.rollout.agent.num_workers="${AGENT_NUM_WORKERS}"
+  )
+  RUN_KIND="Agentic ${LOSS_MODE}"
+else
+  # single_turn_agent is the config default; name it anyway so the log is
+  # explicit about which loop ran.
+  TOOL_ARGS=(
+    actor_rollout_ref.rollout.multi_turn.enable=False
+    actor_rollout_ref.rollout.agent.default_agent_loop=single_turn_agent
+    actor_rollout_ref.rollout.agent.num_workers="${AGENT_NUM_WORKERS}"
+  )
+  RUN_KIND="NoTool ${LOSS_MODE}"
+fi
+
+echo "===== Start Qwen3-32B ${RUN_KIND} training ====="
 set +e
 set -o pipefail
 (
@@ -292,17 +332,10 @@ set -o pipefail
     actor_rollout_ref.rollout.val_kwargs.n=1 \
     actor_rollout_ref.rollout.val_kwargs.do_sample=False \
     actor_rollout_ref.rollout.val_kwargs.temperature=0 \
-    actor_rollout_ref.rollout.multi_turn.enable=True \
-    actor_rollout_ref.rollout.multi_turn.format=hermes \
-    actor_rollout_ref.rollout.multi_turn.tool_config_path="${TOOL_CONFIG}" \
-    actor_rollout_ref.rollout.multi_turn.max_parallel_calls=1 \
-    actor_rollout_ref.rollout.multi_turn.max_assistant_turns=2 \
-    actor_rollout_ref.rollout.multi_turn.max_tool_response_length=2048 \
+    "${TOOL_ARGS[@]}" \
     actor_rollout_ref.rollout.max_model_len="${MAX_MODEL_LEN}" \
     actor_rollout_ref.rollout.max_num_batched_tokens="${MAX_MODEL_LEN}" \
     actor_rollout_ref.model.enable_activation_offload=True \
-    actor_rollout_ref.rollout.agent.default_agent_loop=tool_agent \
-    actor_rollout_ref.rollout.agent.num_workers="${AGENT_NUM_WORKERS}" \
     actor_rollout_ref.actor.use_torch_compile=False \
     actor_rollout_ref.actor.fsdp_config.use_torch_compile=False \
     actor_rollout_ref.actor.fsdp_config.forward_prefetch=False \
