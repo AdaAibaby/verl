@@ -108,14 +108,21 @@ VALIDATION_FREQ="${VALIDATION_FREQ:-10}"
 SAVE_FREQ="${SAVE_FREQ:--1}"
 AGENT_NUM_WORKERS="${AGENT_NUM_WORKERS:-30}"
 
-TRAIN_NNODES=1
-NPU_PER_NODE=8
-TRAIN_BATCH_SIZE=32
-PPO_MINI_BATCH_SIZE=4
-ROLLOUT_N=8
-SP_SIZE=2
-ROLLOUT_TP=8
-ROLLOUT_GPU_MEM_UTIL=0.15
+# The block below is pinned for one node x 8 NPU. Every value is overridable so
+# the same script can be submitted as a multi-node training task: on two nodes
+# the rollout engine count doubles, which is the whole point of going wider.
+# Measured on one node, a single trajectory took about 7.5 minutes against 239 s
+# for a full 32-trajectory step on the four-node delivery run -- roughly 48x
+# slower, far more than the 4x the card count explains, because one vLLM replica
+# has to serialize all 32 concurrent sequences.
+TRAIN_NNODES="${TRAIN_NNODES:-1}"
+NPU_PER_NODE="${NPU_PER_NODE:-8}"
+TRAIN_BATCH_SIZE="${TRAIN_BATCH_SIZE:-32}"
+PPO_MINI_BATCH_SIZE="${PPO_MINI_BATCH_SIZE:-4}"
+ROLLOUT_N="${ROLLOUT_N:-8}"
+SP_SIZE="${SP_SIZE:-2}"
+ROLLOUT_TP="${ROLLOUT_TP:-8}"
+ROLLOUT_GPU_MEM_UTIL="${ROLLOUT_GPU_MEM_UTIL:-0.15}"
 MAX_PROMPT_LENGTH=2048
 MAX_RESPONSE_LENGTH=1024
 MAX_MODEL_LEN=3072
