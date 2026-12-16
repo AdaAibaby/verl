@@ -111,6 +111,60 @@ def test_unchanged_tensor_fraction():
     assert stats["actor/update_density_unchanged_tensor_frac"] == pytest.approx(0.5)
 
 
+class _FakeDTensor:
+    """Minimal stand-in for an FSDP2 DTensor parameter.
+
+    It exposes .to_local() and otherwise refuses the tensor operations the probe
+    would perform directly, which is what the real failure looked like:
+    "aten.index_select.default: got mixed torch.Tensor and DTensor". Using a
+    stub keeps this a CPU test -- the original bug was invisible on plain
+    tensors and only surfaced on the cluster.
+    """
+
+    def __init__(self, local: torch.Tensor):
+        self._local = local
+        self.dtype = local.dtype
+
+    def to_local(self) -> torch.Tensor:
+        return self._local
+
+    @property
+    def data(self):
+        return self
+
+    def reshape(self, *_args, **_kwargs):
+        raise AssertionError("probe must unwrap the DTensor before reshaping it")
+
+    def index_select(self, *_args, **_kwargs):
+        raise AssertionError("probe must unwrap the DTensor before index_select")
+
+    def numel(self) -> int:
+        return self._local.numel()
+
+
+def test_probe_unwraps_distributed_parameters():
+    """Regression: the probe sampled DTensor parameters with a plain index
+    tensor, which fails under FSDP2."""
+    local = torch.randn(2048, 2048, dtype=torch.float32).to(torch.bfloat16)
+    params = {"layer0.w": _FakeDTensor(local)}
+
+    probe = UpdateDensityProbe(sample_per_tensor=1 << 16, seed=17)
+    probe.snapshot(params.items())
+
+    perturb_({"layer0.w": local}, 0.03, seed=19)
+    stats = probe.measure(params.items())
+
+    assert stats["actor/update_density"] == pytest.approx(0.03, rel=0.15)
+
+
+def test_tensor_change_counts_unwraps_distributed_parameters():
+    a = torch.zeros(4096, dtype=torch.bfloat16)
+    b = a.clone()
+    b.view(torch.int16)[:512] += 1
+
+    assert tensor_change_counts(_FakeDTensor(a), _FakeDTensor(b)) == (512, 4096)
+
+
 def test_checkpoint_diff_matches_known_density():
     with tempfile.TemporaryDirectory() as d:
         params = make_params()

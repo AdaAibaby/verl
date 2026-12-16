@@ -75,15 +75,29 @@ def _bit_view(t: torch.Tensor) -> torch.Tensor:
     return t.contiguous().view(as_int)
 
 
+def _local_shard(t: torch.Tensor) -> torch.Tensor:
+    """Return the rank-local data behind a possibly distributed parameter.
+
+    Under FSDP2 a parameter is a DTensor, and mixing it with a plain index
+    tensor raises "got mixed torch.Tensor and DTensor". The local shard is also
+    the scope we want: verl's delta sender diffs its own shard too, so each rank
+    reports the density of the slice it would have to transmit.
+    """
+    to_local = getattr(t, "to_local", None)
+    if callable(to_local):
+        return to_local()
+    return t
+
+
 def tensor_change_counts(before: torch.Tensor, after: torch.Tensor) -> tuple[int, int]:
     """Return (changed, total) over the stored bit patterns of two tensors."""
-    if before.shape != after.shape or before.dtype != after.dtype:
+    if _local_shard(before).shape != _local_shard(after).shape or before.dtype != after.dtype:
         # A reshaped or re-typed tensor counts as fully changed: delta sync
         # cannot express it as an index/value list against the old copy.
         return after.numel(), after.numel()
 
-    a = _bit_view(before.reshape(-1))
-    b = _bit_view(after.reshape(-1))
+    a = _bit_view(_local_shard(before).reshape(-1))
+    b = _bit_view(_local_shard(after).reshape(-1))
 
     return int((a != b).sum().item()), a.numel()
 
@@ -124,9 +138,8 @@ class UpdateDensityProbe:
         for i, (name, param) in enumerate(named_params):
             if self.max_tensors is not None and i >= self.max_tensors:
                 break
-            data = param.data
-            # Sharded parameters expose a local shard here; that is the right
-            # scope, since verl's delta sender diffs its own shard too.
+            data = _local_shard(param.data)
+            # An empty local shard means this rank holds none of this parameter.
             if data.numel() == 0:
                 continue
             flat = data.reshape(-1)
