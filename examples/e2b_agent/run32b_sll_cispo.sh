@@ -120,6 +120,7 @@ NPU_PER_NODE="${NPU_PER_NODE:-8}"
 TRAIN_BATCH_SIZE="${TRAIN_BATCH_SIZE:-32}"
 PPO_MINI_BATCH_SIZE="${PPO_MINI_BATCH_SIZE:-4}"
 PPO_MAX_TOKEN_LEN_PER_GPU="${PPO_MAX_TOKEN_LEN_PER_GPU:-1024}"
+ACTOR_MODEL_DTYPE="${ACTOR_MODEL_DTYPE:-fp32}"
 ROLLOUT_N="${ROLLOUT_N:-8}"
 SP_SIZE="${SP_SIZE:-2}"
 ROLLOUT_TP="${ROLLOUT_TP:-8}"
@@ -283,6 +284,7 @@ TOTAL_NPUS=$((TRAIN_NNODES * NPU_PER_NODE))
 TRAIN_BATCH_SIZE=${TRAIN_BATCH_SIZE}
 PPO_MINI_BATCH_SIZE=${PPO_MINI_BATCH_SIZE}
 PPO_MAX_TOKEN_LEN_PER_GPU=${PPO_MAX_TOKEN_LEN_PER_GPU}
+ACTOR_MODEL_DTYPE=${ACTOR_MODEL_DTYPE}
 ROLLOUT_N=${ROLLOUT_N}
 SP_SIZE=${SP_SIZE}
 ROLLOUT_TP=${ROLLOUT_TP}
@@ -400,6 +402,7 @@ set -o pipefail
     actor_rollout_ref.actor.ppo_max_token_len_per_gpu="${PPO_MAX_TOKEN_LEN_PER_GPU}" \
     actor_rollout_ref.actor.fsdp_config.param_offload=True \
     actor_rollout_ref.actor.fsdp_config.optimizer_offload=True \
+    actor_rollout_ref.actor.fsdp_config.model_dtype="${ACTOR_MODEL_DTYPE}" \
     actor_rollout_ref.ref.fsdp_config.param_offload=True \
     +ray_kwargs.ray_init.address="${RAY_ADDRESS}"
 ) 2>&1 | tee "${RUN_ROOT}/logs/train.log"
